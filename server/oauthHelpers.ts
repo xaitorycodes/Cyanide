@@ -38,6 +38,11 @@ const globalStore = globalThis as typeof globalThis & {
 const pendingStates = (globalStore.__cyanideOauthStates ??= new Map());
 const sessions = (globalStore.__cyanideOauthSessions ??= new Map());
 
+/** Android build: one person per device, so every request shares a single session. */
+const SINGLE_USER = process.env['CYANIDE_SINGLE_USER'] === '1';
+const DEVICE_SESSION_ID = 'local-device';
+const effectiveSid = (sid: string | undefined) => (SINGLE_USER ? DEVICE_SESSION_ID : sid);
+
 function getSessionStoreFile(): string {
   const dir = process.env['YUMA_DATA_DIR']?.trim() || path.join(os.homedir(), '.cyanide');
   return path.join(dir, 'oauth-sessions.json');
@@ -95,7 +100,8 @@ export function getExpectedOrigin(): string {
 }
 
 export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  if (!originHeader) return false;
+  // Android: the app's native HTTP layer sends no Origin; browsers always do on POST
+  if (!originHeader) return process.env['CYANIDE_SINGLE_USER'] === '1';
   if (originHeader === getExpectedOrigin()) return true;
   // Allow loopback Electron origin when running packaged Windows desktop app
   const port = Number(process.env['PORT'] || 3000);
@@ -206,6 +212,15 @@ export function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
 ): boolean {
+  // Android: the sign-in callback opens in the system browser, which doesn't share the
+  // app's cookies. The server only listens on the device's loopback, so the single-use
+  // random state value is enough there.
+  if (SINGLE_USER && incomingState) {
+    const entry = pendingStates.get(incomingState);
+    if (!entry) return false;
+    pendingStates.delete(incomingState);
+    return entry.expiresAt > Date.now() && entry.provider === expectedProvider;
+  }
   if (!incomingState || !cookieNonce) return false;
   const entry = pendingStates.get(incomingState);
   if (!entry) return false;
@@ -222,11 +237,12 @@ export function consumeOAuthState(
 }
 
 export function saveProviderSession(
-  existingSessionId: string | undefined,
+  existingSessionIdRaw: string | undefined,
   provider: OAuthProvider,
   record: ProviderTokenRecord,
 ): string {
   hydrateSessionsFromDisk();
+  const existingSessionId = effectiveSid(existingSessionIdRaw);
   const now = Date.now();
   for (const [key, entry] of sessions.entries()) {
     if (entry.expiresAt <= now) sessions.delete(key);
@@ -237,8 +253,9 @@ export function saveProviderSession(
     sessions.delete(oldestKey);
   }
 
-  const sessionId =
-    existingSessionId && sessions.has(existingSessionId)
+  const sessionId = SINGLE_USER
+    ? DEVICE_SESSION_ID
+    : existingSessionId && sessions.has(existingSessionId)
       ? existingSessionId
       : crypto.randomBytes(32).toString('hex');
 
@@ -253,10 +270,11 @@ export function saveProviderSession(
 }
 
 export function getProviderSession(
-  sessionId: string | undefined,
+  sessionIdRaw: string | undefined,
   provider: OAuthProvider,
 ): ProviderTokenRecord | null {
   hydrateSessionsFromDisk();
+  const sessionId = effectiveSid(sessionIdRaw);
   if (!sessionId) return null;
   const entry = sessions.get(sessionId);
   if (!entry) return null;
@@ -269,10 +287,11 @@ export function getProviderSession(
 }
 
 export function deleteProviderSession(
-  sessionId: string | undefined,
+  sessionIdRaw: string | undefined,
   provider: OAuthProvider,
 ): boolean {
   hydrateSessionsFromDisk();
+  const sessionId = effectiveSid(sessionIdRaw);
   if (!sessionId) return true;
   const entry = sessions.get(sessionId);
   if (!entry) return true;

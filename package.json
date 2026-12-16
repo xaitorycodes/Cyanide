@@ -15,9 +15,17 @@
     "electron:dev": "npx --yes electron .",
     "build:win:prepare": "npm run build && node scripts/bundle-server.mjs",
     "build:win": "npm run build:win:prepare && npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json --publish never",
-    "build:mac": "npm run build:win:prepare && npx --yes electron-builder --mac --config electron-builder.json --publish never -c.directories.output=release-mac"
+    "build:mac": "npm run build:win:prepare && npx --yes electron-builder --mac --config electron-builder.json --publish never -c.directories.output=release-mac",
+    "build:android:prepare": "npm run build && node scripts/bundle-mobile-server.mjs && npx cap sync android",
+    "build:android": "npm run build:android:prepare && cd android && gradlew assembleRelease"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capawesome/capacitor-nodejs": "^0.4.0",
+    "@capgo/capacitor-media-session": "^9.0.1",
     "@google/genai": "^3.10.0",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
@@ -31,6 +39,7 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "@tailwindcss/vite": "^4.1.7",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",

@@ -2150,9 +2150,20 @@ async function startServer() {
   });
 
   // Receives the redirect from f00lish.xyz/api/social/auth/discord/callback
+  // Android: the system browser lands here, so the app polls for the token instead of postMessage
+  let pendingSocialAuth: { token: string | null; error: string | null; at: number } | null = null;
+  app.get('/api/local/social-token', (_req: Request, res: Response) => {
+    const p = pendingSocialAuth && Date.now() - pendingSocialAuth.at < 10 * 60 * 1000 ? pendingSocialAuth : null;
+    pendingSocialAuth = null;
+    res.json({ token: p?.token ?? null, error: p?.error ?? null });
+  });
+
   app.get('/social/callback', (req: Request, res: Response) => {
     const token = typeof req.query['token'] === 'string' ? req.query['token'] : '';
     const error = typeof req.query['error'] === 'string' ? req.query['error'] : '';
+    if (process.env['CYANIDE_SINGLE_USER'] === '1') {
+      pendingSocialAuth = { token: token && !error ? token : null, error: error || (token ? null : 'Sign-in cancelled'), at: Date.now() };
+    }
     const payload = token && !error
       ? { type: 'SOCIAL_AUTH_SUCCESS', token }
       : { type: 'SOCIAL_AUTH_ERROR', error: error || 'Sign-in cancelled' };

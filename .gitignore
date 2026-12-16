@@ -133,6 +133,8 @@ dist-electron/
 release/
 release-win/
 release-mac/
+release-android/
+android/keystore.properties
 tsconfig.tsbuildinfo
 oauth-sessions.json
 .env

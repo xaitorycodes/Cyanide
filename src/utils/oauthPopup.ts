@@ -1,4 +1,5 @@
 import type { OAuthWindowResult } from '../types/music';
+import { isNativeApp, openNativeAuth } from '../platform/native';
 
 type Provider = 'google' | 'spotify';
 
@@ -14,11 +15,26 @@ const CHANNEL_NAME = 'cyanide-oauth';
  * Browser: listens on postMessage, BroadcastChannel and a localStorage ping so
  * the result arrives even when the opener reference was severed.
  */
-export function runOAuthPopup(provider: Provider, url: string): Promise<OAuthWindowResult> {
+export async function runOAuthPopup(provider: Provider, url: string): Promise<OAuthWindowResult> {
   if (window.yumaDesktop?.startOAuth) {
     return window.yumaDesktop.startOAuth(provider, url);
   }
 
+  if (isNativeApp()) {
+    // Android: sign in through the system browser, then poll the on-device server
+    const outcome = await openNativeAuth(url, async () => {
+      const res = await fetch('/api/auth/status');
+      if (!res.ok) return false;
+      const data = (await res.json()) as Record<string, { connected?: boolean } | undefined>;
+      return Boolean(data[provider]?.connected);
+    });
+    return outcome === 'success' ? { type: 'success', provider } : { type: 'closed', provider };
+  }
+
+  return runBrowserPopup(provider, url);
+}
+
+function runBrowserPopup(provider: Provider, url: string): Promise<OAuthWindowResult> {
   return new Promise((resolve) => {
     const popup = window.open(url, `cyanide_oauth_${provider}`, 'width=520,height=700,resizable=yes,scrollbars=yes');
     if (!popup) {

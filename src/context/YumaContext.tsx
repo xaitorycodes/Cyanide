@@ -1,4 +1,5 @@
 import { createSilentWavUrl } from '../utils/silentAudio';
+import { isNativeApp, setNativeMediaHandlers, updateNativeMediaSession } from '../platform/native';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import { DEFAULT_EQ_PRESETS, INITIAL_PLAYLISTS, INITIAL_TRACKS, SOUND_PROFILES } from '../data/catalog';
@@ -1350,6 +1351,37 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     window.yumaDesktop?.setMiniMode?.(miniWindowMode);
   }, [miniWindowMode]);
+
+  // Android: media notification + lock screen controls (also keeps playback alive in the background)
+  useEffect(() => {
+    if (!isNativeApp() || !currentTrack) return;
+    void updateNativeMediaSession({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      artworkUrl: currentTrack.artworkUrl,
+      playing: isPlaying,
+      positionSec: positionSecRef.current,
+      durationSec: currentTrack.durationSec,
+    });
+  }, [currentTrack, isPlaying]);
+
+  const nativeHandlersRef = useRef({ togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying });
+  nativeHandlersRef.current = { togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying };
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    void setNativeMediaHandlers({
+      play: () => {
+        if (!nativeHandlersRef.current.isPlaying) nativeHandlersRef.current.togglePlayPause();
+      },
+      pause: () => {
+        if (nativeHandlersRef.current.isPlaying) nativeHandlersRef.current.togglePlayPause();
+      },
+      next: () => nativeHandlersRef.current.nextTrack(),
+      prev: () => nativeHandlersRef.current.prevTrack(),
+      seek: (sec) => nativeHandlersRef.current.seekTo(sec),
+    });
+  }, []);
 
   useEffect(() => {
     const unsub = window.yumaDesktop?.onMediaKey((key) => {

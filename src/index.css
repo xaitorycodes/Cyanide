@@ -575,6 +575,17 @@ h1, h2, h3, h4, .font-display {
   animation: interlude-dot-pulse 1.5s ease-in-out infinite;
 }
 
+/* ---------- Android app: keep content clear of the status bar and gesture bar ---------- */
+.is-native-app body {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  box-sizing: border-box;
+  height: 100dvh;
+}
+.is-native-app .h-screen {
+  height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
 /* ---------- Mini player window (used by MiniWindow.tsx) ---------- */
 .mini-window:hover .mini-window-actions {
   opacity: 1;

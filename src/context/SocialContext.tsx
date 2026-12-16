@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useYuma } from './YumaContext';
 import { livePayloadToTrack } from '../utils/liveTrack';
+import { isNativeApp, LOCAL_SERVER, openNativeAuth } from '../platform/native';
 
 export const SOCIAL_API = 'https://f00lish.xyz/api/social';
 const TOKEN_KEY = 'cyanide_social_token_v1';
@@ -280,6 +281,38 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const signInWithDiscord = useCallback(async () => {
     setSigningIn(true);
     setAuthError(null);
+
+    if (isNativeApp()) {
+      // Android: the on-device server receives the callback and hands us the token
+      try {
+        const nativeReturn = `${LOCAL_SERVER}/social/callback`;
+        let token: string | null = null;
+        const outcome = await openNativeAuth(
+          `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(nativeReturn)}`,
+          async () => {
+            const res = await fetch('/api/local/social-token');
+            if (!res.ok) return false;
+            const data = (await res.json()) as { token?: string | null; error?: string | null };
+            if (data.error) {
+              setAuthError(data.error);
+              return true;
+            }
+            token = data.token ?? null;
+            return Boolean(token);
+          },
+        );
+        if (outcome === 'success' && token) {
+          persistToken(token);
+          showToast('Signed in with Discord');
+        }
+      } catch {
+        setAuthError('Unable to reach Cyanide profiles service.');
+      } finally {
+        setSigningIn(false);
+      }
+      return;
+    }
+
     const returnUrl = `${window.location.origin}/social/callback`;
     const authUrl = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(returnUrl)}`;
 

@@ -1,4 +1,4 @@
-name: Build & Release (Windows + macOS)
+name: Build & Release (Windows + macOS + Android)
 
 on:
   push:
@@ -85,3 +85,65 @@ jobs:
           files: |
             release-mac/*.dmg
             release-mac/*.zip
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build UI & embedded mobile server
+        run: npm run build:android:prepare
+
+      - name: Build Android APK
+        env:
+          CYANIDE_KEYSTORE_BASE64: ${{ secrets.CYANIDE_KEYSTORE_BASE64 }}
+          CYANIDE_KEYSTORE_PASSWORD: ${{ secrets.CYANIDE_KEYSTORE_PASSWORD }}
+          CYANIDE_KEY_ALIAS: ${{ secrets.CYANIDE_KEY_ALIAS }}
+          CYANIDE_KEY_PASSWORD: ${{ secrets.CYANIDE_KEY_PASSWORD }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-android
+          chmod +x android/gradlew
+          if [ -n "$CYANIDE_KEYSTORE_BASE64" ]; then
+            echo "$CYANIDE_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/cyanide-release.jks"
+            export CYANIDE_KEYSTORE_FILE="${RUNNER_TEMP}/cyanide-release.jks"
+            (cd android && ./gradlew assembleRelease)
+            cp android/app/build/outputs/apk/release/app-release.apk "release-android/Cyanide-${VERSION}-android.apk"
+          else
+            (cd android && ./gradlew assembleDebug)
+            cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/Cyanide-${VERSION}-android.apk"
+          fi
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cyanide-Android
+          path: |
+            release-android/*.apk
+          retention-days: 30
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-android/*.apk

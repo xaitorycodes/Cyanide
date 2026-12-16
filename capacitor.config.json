@@ -1,0 +1,22 @@
+{
+  "appId": "xyz.f00lish.cyanide",
+  "appName": "Cyanide",
+  "webDir": "dist",
+  "server": {
+    "hostname": "cyanide.f00lish.xyz",
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#07070b",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "Nodejs": {
+      "nodeDir": "nodejs",
+      "startMode": "auto"
+    },
+    "CapacitorHttp": {
+      "enabled": false
+    }
+  }
+}
