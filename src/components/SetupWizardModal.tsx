@@ -412,7 +412,7 @@ export const SetupWizardModal: React.FC = () => {
                     <p className="text-xs text-white/55 leading-relaxed">
                       {connectedAccounts.spotify
                         ? `Signed in as ${connectedAccounts.spotify.displayName || 'Spotify User'}`
-                        : 'Import your Spotify playlists and bridge them to full-length playback.'}
+                        : 'Import your Spotify Liked Songs & playlists and forward playback strictly to YouTube Music.'}
                     </p>
                   </div>
 

@@ -11,7 +11,9 @@ import {
   consumeOAuthState,
   createOAuthState,
   deleteProviderSession,
+  getCloudApiUrl,
   getCookieOptions,
+  getGoogleRedirectUri,
   getProviderSession,
   getRedirectUri,
   getSpotifyRedirectUri,
@@ -41,6 +43,35 @@ function getGeminiClient(): GoogleGenAI | null {
     });
   }
   return cachedGemini;
+}
+
+// Cached public config from f00lish.xyz Cloudflare Worker (allows public .exe builds with zero local secrets)
+interface CloudPublicConfig {
+  geminiConfigured?: boolean;
+  spotifyConfigured?: boolean;
+  googleConfigured?: boolean;
+  spotifyClientId?: string;
+  googleClientId?: string;
+  discordClientId?: string;
+}
+let cloudConfigCache: { data: CloudPublicConfig; fetchedAt: number } | null = null;
+async function getCloudPublicConfig(force = false): Promise<CloudPublicConfig> {
+  if (!force && cloudConfigCache && Date.now() - cloudConfigCache.fetchedAt < 120_000) {
+    return cloudConfigCache.data;
+  }
+  try {
+    const res = await fetch(`${getCloudApiUrl()}/api/cyanide/config`, {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as CloudPublicConfig;
+      cloudConfigCache = { data, fetchedAt: Date.now() };
+      return data;
+    }
+  } catch {
+    // Cloud Worker unreachable or not yet deployed
+  }
+  return cloudConfigCache?.data ?? {};
 }
 
 // Spotify Client Credentials token cache
@@ -122,15 +153,20 @@ async function startServer() {
   app.use(cookieParser());
 
   // 1. Read-only integration readiness status (never exposes key values)
-  app.get('/api/integrations/status', (_req: Request, res: Response) => {
-    const hasSpotify = Boolean(process.env.SPOTIFY_CLIENT_ID?.trim() && process.env.SPOTIFY_CLIENT_SECRET?.trim());
-    const hasGoogle = Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+  app.get('/api/integrations/status', async (_req: Request, res: Response) => {
+    const cloudCfg = await getCloudPublicConfig();
+    const hasSpotify =
+      Boolean(process.env.SPOTIFY_CLIENT_ID?.trim() && process.env.SPOTIFY_CLIENT_SECRET?.trim()) ||
+      Boolean(cloudCfg.spotifyConfigured);
+    const hasGoogle =
+      Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()) ||
+      Boolean(cloudCfg.googleConfigured);
     res.json({
-      gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      gemini: Boolean(process.env.GEMINI_API_KEY?.trim()) || Boolean(cloudCfg.geminiConfigured),
       spotify: hasSpotify,
       spotifyOAuth: hasSpotify,
       googleOAuth: hasGoogle,
-      discord: Boolean(process.env.DISCORD_CLIENT_ID?.trim()),
+      discord: Boolean(process.env.DISCORD_CLIENT_ID?.trim()) || Boolean(cloudCfg.discordClientId),
       listenbrainz: Boolean(process.env.LISTENBRAINZ_TOKEN?.trim()),
       yumaScrobbler: true,
       trackInsights: true,
@@ -140,16 +176,8 @@ async function startServer() {
     });
   });
 
-  // 2. Gemini Server-Side AI Lyrics Translation & Romanization
+  // 2. Gemini Server-Side AI Lyrics Translation & Romanization (uses local key or f00lish.xyz Worker)
   app.post('/api/ai/translate-lyrics', async (req: Request, res: Response) => {
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets.',
-      });
-      return;
-    }
-
     const body = req.body as {
       lines?: unknown;
       targetLanguage?: unknown;
@@ -174,6 +202,37 @@ async function startServer() {
     const targetLanguage = sanitizeShortText(body.targetLanguage, 40) || 'English';
     const trackTitle = sanitizeShortText(body.trackTitle, 120) || 'Unknown Track';
     const artist = sanitizeShortText(body.artist, 120) || 'Unknown Artist';
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      // Fallback to public f00lish.xyz Worker AI proxy so public .exe builds work with zero local keys
+      try {
+        const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/ai/translate-lyrics`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lines: cleanLines, targetLanguage, trackTitle, artist }),
+          signal: AbortSignal.timeout(18_000),
+        });
+        const cloudData = (await cloudRes.json()) as {
+          targetLanguage?: string;
+          items?: Array<{ index: number; romanized?: string; translation?: string }>;
+          error?: string;
+        };
+        if (cloudRes.ok && Array.isArray(cloudData.items)) {
+          res.json({ targetLanguage: cloudData.targetLanguage || targetLanguage, items: cloudData.items });
+          return;
+        }
+        res.status(cloudRes.status === 429 ? 429 : 503).json({
+          error: cloudData.error || 'Gemini API key is not configured yet on local .env or f00lish.xyz Worker.',
+        });
+        return;
+      } catch {
+        res.status(503).json({
+          error: 'Gemini API key is not configured yet. Deploy the f00lish.xyz Worker or set GEMINI_API_KEY in .env.',
+        });
+        return;
+      }
+    }
 
     try {
       const prompt = [
@@ -956,73 +1015,138 @@ async function startServer() {
     }
   });
 
-  // 6b. Resolve any track to an embeddable, duration-matched studio YouTube Music videoId + cover
+  // Helper: tokenize normalized words for strict title/artist matching so wrong songs are never pulled
+  function extractMatchTokens(raw: string): string[] {
+    const stop = new Set(['the', 'and', 'for', 'with', 'feat', 'ft', 'official', 'audio', 'video', 'music', 'song', 'version', 'remastered', 'remaster', 'explicit']);
+    return raw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !stop.has(w));
+  }
+
+  // 6b. Strictly resolve a track to the exact studio YouTube Music videoId + cover (never unrelated songs)
   async function resolveBestYouTubeAudio(
     title: string,
     artist: string,
     expectedDurationSec = 0,
-    excludeVideoId = '',
+    excludeVideoIds: string | string[] = '',
   ): Promise<LiveTrackResult | null> {
     const cleanTitle = cleanTrackQueryTitle(title) || title;
     const cleanArtist = cleanArtistQuery(artist) || artist;
     const q = cleanArtist ? `${cleanTitle} ${cleanArtist}` : cleanTitle;
 
-    // Fetch official YouTube Music audio first; if excluding a blocked video, also search audio/lyrics uploads
-    const candidates = await searchYouTubeMusic(q, 8).catch(() => [] as LiveTrackResult[]);
-    let pool = candidates.filter((c) => c.youtubeVideoId && c.youtubeVideoId !== excludeVideoId);
+    const excludedSet = new Set(
+      (Array.isArray(excludeVideoIds) ? excludeVideoIds : excludeVideoIds.split(','))
+        .map((id) => id.trim())
+        .filter((id) => VIDEO_ID_REGEX.test(id)),
+    );
 
-    if (pool.length === 0 || excludeVideoId) {
-      const alt = await searchYouTubeMusic(`${q} audio`, 6).catch(() => [] as LiveTrackResult[]);
-      const seen = new Set(pool.map((p) => p.youtubeVideoId));
-      for (const a of alt) {
-        if (a.youtubeVideoId && a.youtubeVideoId !== excludeVideoId && !seen.has(a.youtubeVideoId)) {
-          seen.add(a.youtubeVideoId);
-          pool.push(a);
-        }
-      }
-    }
+    // Search official YouTube Music Songs first; also query Topic / audio when recovering from an embed error
+    const [primary, secondary] = await Promise.all([
+      searchYouTubeMusic(q, 10).catch(() => [] as LiveTrackResult[]),
+      excludedSet.size > 0
+        ? searchYouTubeMusic(`${q} topic`, 6).catch(() => [] as LiveTrackResult[])
+        : Promise.resolve([] as LiveTrackResult[]),
+    ]);
 
-    // 3rd fallback pass: plain title search on YouTube Music videos if artist+title returned nothing
-    if (pool.length === 0 && cleanTitle) {
-      const broad = await searchYouTubeMusicPiped(cleanTitle, 6, 'music_videos').catch(() => [] as LiveTrackResult[]);
-      pool = broad.filter((b) => b.youtubeVideoId && b.youtubeVideoId !== excludeVideoId);
+    const pool: LiveTrackResult[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (c: LiveTrackResult) => {
+      if (!c.youtubeVideoId || excludedSet.has(c.youtubeVideoId) || seen.has(c.youtubeVideoId)) return;
+      seen.add(c.youtubeVideoId);
+      pool.push(c);
+    };
+    primary.forEach(addCandidate);
+    secondary.forEach(addCandidate);
+
+    if (pool.length === 0) {
+      const alt = await searchYouTubeMusic(`${q} official audio`, 6).catch(() => [] as LiveTrackResult[]);
+      alt.forEach(addCandidate);
     }
 
     if (pool.length === 0) return null;
 
     const titleLow = cleanTitle.toLowerCase();
     const artistLow = cleanArtist.toLowerCase();
+    const titleTokens = extractMatchTokens(cleanTitle);
+    const artistTokens = extractMatchTokens(cleanArtist);
 
-    let best = pool[0];
+    let best: LiveTrackResult | null = null;
     let bestScore = -1e9;
+
     for (let i = 0; i < pool.length; i++) {
       const c = pool[i];
+      const cTitleClean = cleanTrackQueryTitle(c.title).toLowerCase();
       const cTitle = c.title.toLowerCase();
       const cArtist = c.artist.toLowerCase();
-      let score = 100 - i * 4;
-      if (cTitle.includes(titleLow)) score += 25;
-      if (artistLow && (cArtist.includes(artistLow) || cTitle.includes(artistLow))) score += 20;
+      const combined = `${cTitle} ${cArtist}`;
+
+      let score = 60 - i * 3;
+
+      // Strict title match scoring
+      if (cTitleClean === titleLow || cTitle === titleLow) {
+        score += 70;
+      } else if (cTitle.includes(titleLow)) {
+        score += 45;
+      } else if (titleTokens.length > 0) {
+        const matchedTitleTokens = titleTokens.filter((t) => cTitle.includes(t));
+        const ratio = matchedTitleTokens.length / titleTokens.length;
+        if (ratio === 0) {
+          // Reject candidates with ZERO matching title words so Cyanide never pulls the wrong song
+          score -= 140;
+        } else {
+          score += Math.round(ratio * 42);
+        }
+      }
+
+      // Strict artist match scoring
+      if (artistLow) {
+        if (cArtist === artistLow || cArtist.includes(artistLow)) {
+          score += 45;
+        } else if (cTitle.includes(artistLow)) {
+          score += 28;
+        } else if (artistTokens.length > 0) {
+          const matchedArtistTokens = artistTokens.filter((t) => combined.includes(t));
+          const ratio = matchedArtistTokens.length / artistTokens.length;
+          if (ratio === 0) {
+            score -= 65;
+          } else {
+            score += Math.round(ratio * 32);
+          }
+        }
+      }
+
       // Strongly match studio album duration so LRC timestamps align from 0:00
       if (expectedDurationSec > 20 && c.durationSec > 20) {
         const diff = Math.abs(c.durationSec - expectedDurationSec);
         if (diff <= 3) score += 45;
         else if (diff <= 8) score += 25;
-        else score -= Math.min(60, diff * 1.4);
+        else if (diff <= 15) score += 8;
+        else score -= Math.min(70, diff * 1.6);
       }
-      // Penalize official music videos (often have 15-45s skits/intros) & covers/live when resolving studio audio
-      if (/official\s*(music\s*)?video|mv\b/i.test(c.title)) score -= 22;
-      if (/(cover|karaoke|slowed|sped up|nightcore|live|8d|reaction)/i.test(c.title) && !/(cover|live|remix|slowed|sped)/i.test(titleLow)) {
-        score -= 40;
+
+      // Penalize official music videos (often have 15-45s skits/intros) & covers/remixes unless requested
+      if (/official\s*(music\s*)?video|mv\b/i.test(c.title) && !/video|mv/i.test(titleLow)) score -= 24;
+      if (
+        /(cover|karaoke|slowed|sped up|nightcore|live|8d|reaction|tribute|instrumental|remix|mashup)/i.test(c.title) &&
+        !/(cover|live|remix|slowed|sped|instrumental|mashup|nightcore)/i.test(titleLow)
+      ) {
+        score -= 55;
       }
+
       if (score > bestScore) {
         bestScore = score;
         best = c;
       }
     }
+
+    // Refuse wildly mismatched garbage results
+    if (!best || bestScore < 10) return null;
     return best;
   }
 
-  // Always bridge Spotify tracks to full-length YouTube Music playback (never Spotify 30s previews)
+  // Always bridge Spotify Liked Songs & Playlists to strict full-length YouTube Music playback
   async function attachYouTubePlaybackToSpotifyTracks(
     tracks: LiveTrackResult[],
     maxPreResolve = 8,
@@ -1056,15 +1180,17 @@ async function startServer() {
     const title = sanitizeShortText(req.query.title, 120);
     const artist = sanitizeShortText(req.query.artist, 120);
     const durationSec = Number(req.query.durationSec) || 0;
-    const excludeVideoId = sanitizeShortText(req.query.excludeVideoId, 20);
+    const excludeVideoIds =
+      sanitizeShortText(req.query.excludeVideoIds, 240) ||
+      sanitizeShortText(req.query.excludeVideoId, 20);
     if (!title) {
       res.status(400).json({ error: 'Missing track title' });
       return;
     }
     try {
-      const best = await resolveBestYouTubeAudio(title, artist, durationSec, excludeVideoId);
+      const best = await resolveBestYouTubeAudio(title, artist, durationSec, excludeVideoIds);
       if (!best?.youtubeVideoId) {
-        res.status(404).json({ error: 'No matching YouTube audio found' });
+        res.status(404).json({ error: 'No matching YouTube Music studio track found' });
         return;
       }
       res.json({
@@ -1073,7 +1199,7 @@ async function startServer() {
         durationSec: best.durationSec,
       });
     } catch {
-      res.status(502).json({ error: 'Unable to resolve YouTube stream.' });
+      res.status(502).json({ error: 'Unable to resolve YouTube Music stream.' });
     }
   });
 
@@ -1181,7 +1307,7 @@ async function startServer() {
     }
   });
 
-  // 6e. Unified Combined Search across BOTH YouTube Music AND Spotify (Popular songs ranked first, YouTube playback for all)
+  // 6e. Strict YouTube Music Search (popular official studio songs ranked first, zero Spotify search mixing)
   app.get('/api/music/search', async (req: Request, res: Response) => {
     const q = sanitizeShortText(req.query.q, 140);
     const limit = Math.max(4, Math.min(25, Number(req.query.limit) || 20));
@@ -1190,69 +1316,24 @@ async function startServer() {
       return;
     }
     try {
-      const [ytRaw, spResult] = await Promise.all([
-        searchYouTubeMusic(q, limit).catch(() => [] as LiveTrackResult[]),
-        searchSpotifyCatalog(q, limit).catch(() => ({ items: [] as LiveTrackResult[], provider: 'error' })),
-      ]);
+      const ytRaw = await searchYouTubeMusic(q, limit).catch(() => [] as LiveTrackResult[]);
 
-      // Give YT Music items position-weighted popularity scores & rank popular official songs first
+      // Give YouTube Music results position-weighted popularity scores & rank popular official studio songs first
       const ytItems = ytRaw
         .map((item, idx) => ({
           ...item,
           previewUrl: null,
-          popularity: item.popularity ?? Math.max(40, 92 - idx * 3),
+          popularity: item.popularity ?? Math.max(40, 96 - idx * 3),
         }))
         .sort((a, b) => computeTrackRankScore(b, q) - computeTrackRankScore(a, q));
 
-      // Combine Spotify (real popularity rank) + YouTube Music, dedupe, and sort popular hits first
-      const norm = (s: string) => s.toLowerCase().replace(/\(.*?\)|\[.*?\]|[^a-z0-9]/g, '');
-      const ytByKey = new Map<string, LiveTrackResult>();
-      for (const y of ytItems) {
-        const key = `${norm(y.title)}::${norm(y.artist).slice(0, 12)}`;
-        if (!ytByKey.has(key)) ytByKey.set(key, y);
-      }
-
-      const pool: LiveTrackResult[] = [];
-      const seen = new Set<string>();
-
-      // Enrich Spotify catalog tracks with YouTube videoId (zero Spotify previews)
-      const enrichedSpotify: LiveTrackResult[] = spResult.items.map((sp) => {
-        const key = `${norm(sp.title)}::${norm(sp.artist).slice(0, 12)}`;
-        const matchingYt = ytByKey.get(key);
-        return {
-          ...sp,
-          previewUrl: null,
-          youtubeVideoId: sp.youtubeVideoId || matchingYt?.youtubeVideoId,
-          artworkUrl: sp.artworkUrl || matchingYt?.artworkUrl || '',
-        };
-      });
-
-      const resolvedSpotify = await attachYouTubePlaybackToSpotifyTracks(enrichedSpotify, 6);
-
-      for (const sp of resolvedSpotify) {
-        const key = `${norm(sp.title)}::${norm(sp.artist).slice(0, 12)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pool.push(sp);
-      }
-
-      for (const y of ytItems) {
-        const key = `${norm(y.title)}::${norm(y.artist).slice(0, 12)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pool.push(y);
-      }
-
-      pool.sort((a, b) => computeTrackRankScore(b, q) - computeTrackRankScore(a, q));
-
       res.json({
-        allItems: pool.slice(0, limit),
-        youtubeItems: ytItems,
-        spotifyItems: resolvedSpotify,
-        spotifyNote: 'note' in spResult ? spResult.note : undefined,
+        allItems: ytItems.slice(0, limit),
+        youtubeItems: ytItems.slice(0, limit),
+        spotifyItems: [],
       });
     } catch {
-      res.status(502).json({ error: 'Unified music search failed.' });
+      res.status(502).json({ error: 'YouTube Music search failed.' });
     }
   });
 
@@ -1633,6 +1714,49 @@ async function startServer() {
       } catch (err) {
         console.warn('[Cyanide Gemini Similar Tracks] Upstream error, falling back to sonic-graph:', err instanceof Error ? err.message : err);
       }
+    } else {
+      // No local GEMINI_API_KEY: call public f00lish.xyz Worker Gemini proxy so public .exe builds get real Gemini AI matching
+      try {
+        const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/ai/similar-tracks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, artist, album, genre, vibe, excludeTitles: exclude }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (cloudRes.ok) {
+          const parsed = (await cloudRes.json()) as {
+            vibeSummary?: string;
+            recommendations?: Array<{ title: string; artist: string; reason: string }>;
+          };
+          const recs = (parsed.recommendations ?? []).slice(0, 8);
+          const resolved = await Promise.all(
+            recs.map(async (rec) => {
+              const best = await resolveBestYouTubeAudio(rec.title, rec.artist).catch(() => null);
+              if (best?.youtubeVideoId) {
+                return {
+                  ...best,
+                  title: rec.title || best.title,
+                  artist: rec.artist || best.artist,
+                  previewUrl: null,
+                  aiReason: rec.reason,
+                };
+              }
+              return null;
+            }),
+          );
+          const items = resolved.filter((x): x is NonNullable<typeof x> => Boolean(x));
+          if (items.length > 0) {
+            res.json({
+              vibeSummary: parsed.vibeSummary || `Similar sonic matches for ${title}`,
+              items,
+              engine: 'gemini',
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through cleanly to sonic-graph if Worker is offline/unconfigured
+      }
     }
 
     try {
@@ -1648,23 +1772,28 @@ async function startServer() {
     }
   });
 
-  // 6h. Account OAuth (Google / YouTube Playlists & Spotify Playlists) + Safe Public Playlist URL Importer
-  app.get('/api/auth/status', (req: Request, res: Response) => {
+  // 6h. Account OAuth (Google / YouTube Playlists & Spotify Liked Songs + Playlists) + Safe Public Playlist URL Importer
+  app.get('/api/auth/status', async (req: Request, res: Response) => {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const googleSession = getProviderSession(sid, 'google');
     const spotifySession = getProviderSession(sid, 'spotify');
+    const cloudCfg = await getCloudPublicConfig();
 
     res.json({
       google: {
         connected: Boolean(googleSession?.accessToken),
-        configured: Boolean(process.env['GOOGLE_CLIENT_ID']?.trim() && process.env['GOOGLE_CLIENT_SECRET']?.trim()),
+        configured:
+          Boolean(process.env['GOOGLE_CLIENT_ID']?.trim() && process.env['GOOGLE_CLIENT_SECRET']?.trim()) ||
+          Boolean(cloudCfg.googleConfigured),
         displayName: googleSession?.displayName,
         avatarUrl: googleSession?.avatarUrl,
         email: googleSession?.email,
       },
       spotify: {
         connected: Boolean(spotifySession?.accessToken),
-        configured: Boolean(process.env['SPOTIFY_CLIENT_ID']?.trim() && process.env['SPOTIFY_CLIENT_SECRET']?.trim()),
+        configured:
+          Boolean(process.env['SPOTIFY_CLIENT_ID']?.trim() && process.env['SPOTIFY_CLIENT_SECRET']?.trim()) ||
+          Boolean(cloudCfg.spotifyConfigured),
         displayName: spotifySession?.displayName,
         avatarUrl: spotifySession?.avatarUrl,
         email: spotifySession?.email,
@@ -1688,26 +1817,46 @@ async function startServer() {
   }
 
   async function completeGoogleCodeExchange(req: Request, res: Response, code: string) {
-    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        client_id: process.env['GOOGLE_CLIENT_ID']?.trim() || '',
-        client_secret: process.env['GOOGLE_CLIENT_SECRET']?.trim() || '',
-        code,
-        redirect_uri: getRedirectUri('/auth/google/callback'),
-      }),
-    });
-    const tokenData = (await tokenResp.json()) as {
+    const localClientId = process.env['GOOGLE_CLIENT_ID']?.trim() || '';
+    const localClientSecret = process.env['GOOGLE_CLIENT_SECRET']?.trim() || '';
+    const useCloudProxy = !(localClientId && localClientSecret);
+    const redirectUri = getGoogleRedirectUri(useCloudProxy);
+
+    let tokenData: {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
       error?: string;
       error_description?: string;
     };
-    if (!tokenResp.ok || !tokenData.access_token) {
-      throw new Error(tokenData.error_description || tokenData.error || 'Google token exchange failed');
+
+    if (!useCloudProxy) {
+      const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: localClientId,
+          client_secret: localClientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+      tokenData = (await tokenResp.json()) as typeof tokenData;
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Google token exchange failed');
+      }
+    } else {
+      const tokenResp = await fetch(`${getCloudApiUrl()}/api/cyanide/oauth/google/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, redirectUri }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      tokenData = (await tokenResp.json()) as typeof tokenData;
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error || 'Google cloud token exchange failed');
+      }
     }
 
     let displayName = 'Google User';
@@ -1742,31 +1891,48 @@ async function startServer() {
   }
 
   async function completeSpotifyCodeExchange(req: Request, res: Response, code: string) {
-    const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim() || '';
-    const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim() || '';
-    const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+    const localClientId = process.env['SPOTIFY_CLIENT_ID']?.trim() || '';
+    const localClientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim() || '';
+    const useCloudProxy = !(localClientId && localClientSecret);
+    const redirectUri = getSpotifyRedirectUri();
 
-    const tokenResp = await fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basic}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: getSpotifyRedirectUri(),
-      }),
-    });
-    const tokenData = (await tokenResp.json()) as {
+    let tokenData: {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
       error?: string;
       error_description?: string;
     };
-    if (!tokenResp.ok || !tokenData.access_token) {
-      throw new Error(tokenData.error_description || tokenData.error || 'Spotify token exchange failed');
+
+    if (!useCloudProxy) {
+      const basic = Buffer.from(`${localClientId}:${localClientSecret}`).toString('base64');
+      const tokenResp = await fetch('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basic}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+      tokenData = (await tokenResp.json()) as typeof tokenData;
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Spotify token exchange failed');
+      }
+    } else {
+      const tokenResp = await fetch(`${getCloudApiUrl()}/api/cyanide/oauth/spotify/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, redirectUri }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      tokenData = (await tokenResp.json()) as typeof tokenData;
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error || 'Spotify cloud token exchange failed');
+      }
     }
 
     let displayName = 'Spotify User';
@@ -1797,21 +1963,28 @@ async function startServer() {
     return { displayName };
   }
 
-  // Google OAuth URL (YouTube read-only + basic profile)
-  app.get('/api/auth/google/url', (_req: Request, res: Response) => {
-    const clientId = process.env['GOOGLE_CLIENT_ID']?.trim();
-    if (!clientId || !process.env['GOOGLE_CLIENT_SECRET']?.trim()) {
+  // Google OAuth URL (YouTube read-only + basic profile; supports local .env OR f00lish.xyz Worker)
+  app.get('/api/auth/google/url', async (_req: Request, res: Response) => {
+    const localClientId = process.env['GOOGLE_CLIENT_ID']?.trim();
+    const hasLocal = Boolean(localClientId && process.env['GOOGLE_CLIENT_SECRET']?.trim());
+    const cloudCfg = hasLocal ? {} : await getCloudPublicConfig(true);
+    const clientId = hasLocal ? localClientId : cloudCfg.googleClientId;
+
+    if (!clientId) {
       res.status(400).json({
-        error: 'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Settings > Secrets (or local .env), or paste a public YouTube playlist URL below.',
+        error: 'Google OAuth is not configured yet on local .env or f00lish.xyz Worker, or paste a public YouTube playlist URL below.',
       });
       return;
     }
-    const { state, nonce } = createOAuthState('google');
+    const localCallbackUrl = getRedirectUri('/auth/google/callback');
+    const googleRedirectUri = getGoogleRedirectUri(!hasLocal);
+    const needsRelay = googleRedirectUri !== localCallbackUrl;
+    const { state, nonce } = createOAuthState('google', needsRelay ? localCallbackUrl : undefined);
     res.cookie(STATE_COOKIE_NAME, nonce, getCookieOptions('/', 10 * 60 * 1000));
 
     const params = new URLSearchParams({
       client_id: clientId,
-      redirect_uri: getRedirectUri('/auth/google/callback'),
+      redirect_uri: googleRedirectUri,
       response_type: 'code',
       access_type: 'offline',
       prompt: 'consent',
@@ -1854,11 +2027,15 @@ async function startServer() {
   });
 
   // Spotify OAuth URL (routed through f00lish.xyz/auth/spotify/callback relay back to Cyanide)
-  app.get('/api/auth/spotify/url', (_req: Request, res: Response) => {
-    const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
-    if (!clientId || !process.env['SPOTIFY_CLIENT_SECRET']?.trim()) {
+  app.get('/api/auth/spotify/url', async (_req: Request, res: Response) => {
+    const localClientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
+    const hasLocal = Boolean(localClientId && process.env['SPOTIFY_CLIENT_SECRET']?.trim());
+    const cloudCfg = hasLocal ? {} : await getCloudPublicConfig(true);
+    const clientId = hasLocal ? localClientId : cloudCfg.spotifyClientId;
+
+    if (!clientId) {
       res.status(400).json({
-        error: 'Spotify OAuth is not configured yet. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets (or local .env), or paste a public Spotify playlist URL below.',
+        error: 'Spotify OAuth is not configured yet on local .env or f00lish.xyz Worker, or paste a public Spotify playlist URL below.',
       });
       return;
     }
@@ -2044,24 +2221,63 @@ async function startServer() {
     }
   });
 
-  // Fetch authenticated user's real Spotify playlists + tracks
+  // Fetch authenticated user's Spotify Liked Songs (/v1/me/tracks) AND Spotify Playlists (/v1/me/playlists) — all forwarded strictly to YouTube Music playback
   app.get('/api/spotify/user-playlists', async (req: Request, res: Response) => {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const session = getProviderSession(sid, 'spotify');
     if (!session?.accessToken) {
-      res.status(401).json({ error: 'Sign in with Spotify first to sync your Spotify playlists.' });
+      res.status(401).json({ error: 'Sign in with Spotify first to sync your Spotify Liked Songs & playlists.' });
       return;
     }
 
+    type SpotifyTrackObj = {
+      id?: string;
+      name?: string;
+      duration_ms?: number;
+      popularity?: number;
+      artists?: Array<{ name: string }>;
+      album?: { name?: string; images?: Array<{ url: string }> };
+    };
+
     try {
-      const plRes = await fetch('https://api.spotify.com/v1/me/playlists?limit=10', {
-        headers: { Authorization: `Bearer ${session.accessToken}` },
-        signal: AbortSignal.timeout(6000),
-      });
+      const [likedRes, plRes] = await Promise.all([
+        fetch('https://api.spotify.com/v1/me/tracks?limit=50', {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+          signal: AbortSignal.timeout(6000),
+        }).catch(() => null),
+        fetch('https://api.spotify.com/v1/me/playlists?limit=10', {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+          signal: AbortSignal.timeout(6000),
+        }),
+      ]);
+
       if (!plRes.ok) {
         res.status(plRes.status === 401 ? 401 : 502).json({ error: 'Could not load Spotify playlists.' });
         return;
       }
+
+      const likedJson = likedRes?.ok
+        ? ((await likedRes.json()) as { items?: Array<{ track?: SpotifyTrackObj }> })
+        : null;
+
+      const likedRawTracks: LiveTrackResult[] = (likedJson?.items ?? [])
+        .map((entry) => {
+          const tr = entry.track;
+          if (!tr?.id || !tr.name) return null;
+          return {
+            id: `sp-${tr.id}`,
+            title: tr.name,
+            artist: tr.artists?.map((a) => a.name).join(', ') || 'Spotify Artist',
+            album: tr.album?.name || 'Spotify Liked Songs',
+            durationSec: tr.duration_ms ? Math.round(tr.duration_ms / 1000) : 200,
+            artworkUrl: tr.album?.images?.[0]?.url || '',
+            previewUrl: null,
+            popularity: tr.popularity ?? 85,
+            source: 'spotify' as const,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
       const plJson = (await plRes.json()) as {
         items?: Array<{
           id: string;
@@ -2072,26 +2288,14 @@ async function startServer() {
       };
 
       const rawPlaylists = (plJson.items ?? []).slice(0, 8);
-      const imported = await Promise.all(
+      const importedPlaylists = await Promise.all(
         rawPlaylists.map(async (pl) => {
           const tRes = await fetch(
             `https://api.spotify.com/v1/playlists/${encodeURIComponent(pl.id)}/tracks?limit=25`,
             { headers: { Authorization: `Bearer ${session.accessToken}` }, signal: AbortSignal.timeout(5500) },
           ).catch(() => null);
           const tJson = tRes?.ok
-            ? ((await tRes.json()) as {
-                items?: Array<{
-                  track?: {
-                    id?: string;
-                    name?: string;
-                    duration_ms?: number;
-                    popularity?: number;
-                    preview_url?: string | null;
-                    artists?: Array<{ name: string }>;
-                    album?: { name?: string; images?: Array<{ url: string }> };
-                  };
-                }>;
-              })
+            ? ((await tRes.json()) as { items?: Array<{ track?: SpotifyTrackObj }> })
             : null;
 
           const rawTracks: LiveTrackResult[] = (tJson?.items ?? [])
@@ -2117,7 +2321,7 @@ async function startServer() {
           return {
             externalId: `sp-${pl.id}`,
             name: pl.name,
-            description: pl.description || 'Synced from your Spotify account (YouTube Music playback)',
+            description: pl.description || 'Synced from Spotify (played on YouTube Music)',
             source: 'spotify' as const,
             artworkUrl: pl.images?.[0]?.url || tracks[0]?.artworkUrl,
             tracks,
@@ -2125,9 +2329,22 @@ async function startServer() {
         }),
       );
 
-      res.json({ playlists: imported.filter((p) => p.tracks.length > 0) });
+      const finalPlaylists = importedPlaylists.filter((p) => p.tracks.length > 0);
+      if (likedRawTracks.length > 0) {
+        const likedResolved = await attachYouTubePlaybackToSpotifyTracks(likedRawTracks, 8);
+        finalPlaylists.unshift({
+          externalId: 'sp-liked-songs',
+          name: 'Spotify Liked Songs',
+          description: 'Your Spotify Liked Songs forwarded to YouTube Music playback',
+          source: 'spotify' as const,
+          artworkUrl: likedResolved[0]?.artworkUrl,
+          tracks: likedResolved,
+        });
+      }
+
+      res.json({ playlists: finalPlaylists });
     } catch {
-      res.status(502).json({ error: 'Unable to fetch your Spotify playlists right now.' });
+      res.status(502).json({ error: 'Unable to fetch your Spotify Liked Songs & playlists right now.' });
     }
   });
 

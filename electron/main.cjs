@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -73,6 +73,34 @@ async function startEmbeddedBackend() {
 
 async function createWindow() {
   loadWindowsEnv();
+
+  // Fix YouTube Error 153 / 150 in Electron loopback windows by supplying a valid HTTPS Referer on YouTube embed & media requests
+  try {
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      {
+        urls: [
+          'https://www.youtube.com/*',
+          'https://www.youtube-nocookie.com/*',
+          'https://music.youtube.com/*',
+          'https://*.googlevideo.com/*',
+        ],
+      },
+      (details, callback) => {
+        const headers = { ...details.requestHeaders };
+        const ref = headers.Referer || headers.referer || '';
+        if (!ref || ref.startsWith('http://127.0.0.1') || ref.startsWith('http://localhost') || ref.startsWith('file://')) {
+          headers.Referer = 'https://www.youtube.com/';
+        }
+        const orig = headers.Origin || headers.origin || '';
+        if (orig && (orig.startsWith('http://127.0.0.1') || orig.startsWith('http://localhost'))) {
+          headers.Origin = 'https://www.youtube.com';
+        }
+        callback({ requestHeaders: headers });
+      },
+    );
+  } catch {
+    // ignore if webRequest already attached
+  }
 
   const iconIco = path.join(__dirname, '..', 'public', 'cyanide-icon.ico');
   const iconPng = path.join(__dirname, '..', 'public', 'cyanide-icon.png');
@@ -303,6 +331,21 @@ app.whenReady().then(async () => {
     }
   });
   discordIpc.start();
+
+  // If no local DISCORD_CLIENT_ID is set, fetch the public Discord Application ID from f00lish.xyz Worker
+  if (!process.env.DISCORD_CLIENT_ID) {
+    const cloudBase = (process.env.CYANIDE_CLOUD_API_URL || 'https://f00lish.xyz').trim().replace(/\/+$/, '');
+    fetch(`${cloudBase}/api/cyanide/config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg && typeof cfg.discordClientId === 'string' && cfg.discordClientId.trim()) {
+          discordIpc?.setClientId(cfg.discordClientId.trim());
+        }
+      })
+      .catch(() => {
+        // Optional cloud config fetch
+      });
+  }
 
   try {
     const iconPath = path.join(__dirname, '..', 'public', 'cyanide-icon.png');

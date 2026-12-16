@@ -77,6 +77,12 @@ export function isAllowedRequestOrigin(originHeader: string | undefined): boolea
   return false;
 }
 
+export function getCloudApiUrl(): string {
+  const configured = process.env['CYANIDE_CLOUD_API_URL']?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  return 'https://f00lish.xyz';
+}
+
 export function getRedirectUri(callbackPath: string): string {
   return `${getAppUrl()}${callbackPath}`;
 }
@@ -84,7 +90,14 @@ export function getRedirectUri(callbackPath: string): string {
 export function getSpotifyRedirectUri(): string {
   const configured = process.env['SPOTIFY_REDIRECT_URI']?.trim();
   if (configured) return configured.replace(/\/+$/, '');
-  return 'https://f00lish.xyz/auth/spotify/callback';
+  return `${getCloudApiUrl()}/auth/spotify/callback`;
+}
+
+export function getGoogleRedirectUri(useCloudProxy = false): string {
+  const configured = process.env['GOOGLE_REDIRECT_URI']?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  if (useCloudProxy) return `${getCloudApiUrl()}/auth/google/callback`;
+  return getRedirectUri('/auth/google/callback');
 }
 
 export function getCookieOptions(path: string, maxAgeMs?: number) {

@@ -197,19 +197,23 @@ export const YouTubeAudioDeck: React.FC = () => {
       lastLoadAtRef.current = Date.now();
       lastReportedDurRef.current = 0;
 
+      const playerVars: Record<string, string | number> = {
+        autoplay: isPlayingRef.current ? 1 : 0,
+        controls: 0,
+        disablekb: 1,
+        modestbranding: 1,
+        rel: 0,
+        playsinline: 1,
+      };
+      if (window.location.protocol === 'https:') {
+        playerVars.origin = window.location.origin;
+      }
+
       playerRef.current = new YT.Player(mount, {
         height: '180',
         width: '320',
         videoId,
-        playerVars: {
-          autoplay: isPlayingRef.current ? 1 : 0,
-          controls: 0,
-          disablekb: 1,
-          modestbranding: 1,
-          rel: 0,
-          playsinline: 1,
-          origin: window.location.origin,
-        },
+        playerVars,
         events: {
           onReady: (evt) => {
             readyRef.current = true;
@@ -274,6 +278,8 @@ export const YouTubeAudioDeck: React.FC = () => {
           },
           onError: (evt) => {
             onPlayingChangeRef.current(false);
+            // Ignore transient invalid-param error 2 during rapid track switching
+            if (evt.data === 2) return;
             const failedId = activeVideoIdRef.current;
             if (failedId) {
               onErrorRef.current(failedId, evt.data);
@@ -415,7 +421,7 @@ export const YouTubeAudioDeck: React.FC = () => {
     <div
       ref={hostRef}
       aria-hidden="true"
-      className="fixed -left-[9999px] -top-[9999px] w-[320px] h-[180px] opacity-0 pointer-events-none overflow-hidden"
+      className="fixed bottom-0 right-0 w-[1px] h-[1px] opacity-[0.001] pointer-events-none overflow-hidden"
     />
   );
 };

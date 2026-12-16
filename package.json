@@ -1,5 +1,7 @@
 {
   "name": "yumaplayer-web",
+  "description": "Cyanide — Desktop & Web Music Player with YouTube Music playback, Spotify sync, synced lyrics, and Audio Lab DSP",
+  "author": "xaitorycodes",
   "private": true,
   "version": "1.2.0",
   "type": "module",
@@ -12,7 +14,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "electron:dev": "npx --yes electron .",
     "build:win:prepare": "npm run build && node scripts/bundle-server.mjs",
-    "build:win": "npm run build:win:prepare && npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json"
+    "build:win": "npm run build:win:prepare && npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json --publish never"
   },
   "dependencies": {
     "@google/genai": "^3.10.0",

@@ -785,18 +785,27 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [appearance.autoScrobbleEnabled, scrobbleTrack],
   );
 
+  // Track all failed video IDs per track so fallback recovery never ping-pongs between the same blocked videos
+  const failedYtIdsRef = useRef<Map<string, Set<string>>>(new Map());
+
   // Always route Spotify tracks exclusively through full-length YouTube Music playback (never Spotify preview clips)
   const resolveSpotifyToYouTubeIfNeeded = useCallback(
     async (track: Track, excludeVideoId?: string) => {
       if (!excludeVideoId && (track.youtubeVideoId || track.localObjectUrl || track.synthSpec)) return;
+      if (excludeVideoId) {
+        const existingSet = failedYtIdsRef.current.get(track.id) ?? new Set<string>();
+        existingSet.add(excludeVideoId);
+        failedYtIdsRef.current.set(track.id, existingSet);
+      }
+      const excludedList = Array.from(failedYtIdsRef.current.get(track.id) ?? []);
       const attemptResolve = async (artistQuery: string) => {
         const params = new URLSearchParams({
           title: track.title,
           artist: artistQuery,
           durationSec: String(Math.round(track.durationSec || 0)),
         });
-        if (excludeVideoId) {
-          params.set('excludeVideoId', excludeVideoId);
+        if (excludedList.length > 0) {
+          params.set('excludeVideoIds', excludedList.join(','));
         }
         const res = await fetch(`/api/youtube/resolve?${params.toString()}`);
         if (!res.ok) return null;
@@ -847,6 +856,8 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const target = targetQueue[idx];
       if (!target) return;
       hasLoadedEngineRef.current = true;
+      ytRetryCountRef.current.delete(target.id);
+      failedYtIdsRef.current.delete(target.id);
       setQueue(targetQueue);
       setCurrentIndex(idx);
       setPositionSec(0);

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Layers, Loader2, Play, Search, ShieldCheck, Trash2, X, Youtube } from 'lucide-react';
+import { Loader2, Play, Search, ShieldCheck, Trash2, X, Youtube } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
 import { MOOD_GENRES } from '../data/catalog';
 import type { Track } from '../types/music';
@@ -25,12 +25,9 @@ export const SearchScreen: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string | null>(null);
-  const [sourceTab, setSourceTab] = useState<'all' | 'youtube' | 'spotify' | 'library'>('all');
+  const [sourceTab, setSourceTab] = useState<'youtube' | 'library'>('youtube');
 
-  const [allLiveTracks, setAllLiveTracks] = useState<Track[]>([]);
   const [youtubeTracks, setYoutubeTracks] = useState<Track[]>([]);
-  const [spotifyTracks, setSpotifyTracks] = useState<Track[]>([]);
-  const [spotifyNote, setSpotifyNote] = useState<string | null>(null);
   const [loadingLive, setLoadingLive] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [lastSearchedQuery, setLastSearchedQuery] = useState('');
@@ -74,39 +71,29 @@ export const SearchScreen: React.FC = () => {
       if (saveHistory) addSearchQuery(q);
       setLoadingLive(true);
       setLiveError(null);
-      setSpotifyNote(null);
 
       try {
         const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}&limit=24`, {
           signal: controller.signal,
         });
         const data = (await res.json()) as {
-          allItems?: LiveTrackPayload[];
           youtubeItems?: LiveTrackPayload[];
-          spotifyItems?: LiveTrackPayload[];
-          spotifyNote?: string;
+          allItems?: LiveTrackPayload[];
           error?: string;
         };
-        if (!res.ok) throw new Error(data.error || 'Music search failed');
+        if (!res.ok) throw new Error(data.error || 'YouTube Music search failed');
         if (controller.signal.aborted) return;
 
-        const mergedAll = (data.allItems ?? []).map(livePayloadToTrack);
-        const yt = (data.youtubeItems ?? []).map(livePayloadToTrack);
-        const sp = (data.spotifyItems ?? []).map(livePayloadToTrack);
-
-        setAllLiveTracks(mergedAll);
+        const yt = (data.youtubeItems ?? data.allItems ?? []).map(livePayloadToTrack);
         setYoutubeTracks(yt);
-        setSpotifyTracks(sp);
-        setSpotifyNote(data.spotifyNote ?? null);
         setLastSearchedQuery(q);
 
-        const registerBatch = [...mergedAll, ...yt, ...sp];
-        if (registerBatch.length > 0) {
-          registerLiveTracks(registerBatch);
+        if (yt.length > 0) {
+          registerLiveTracks(yt);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        setLiveError(err instanceof Error ? err.message : 'Unable to complete live music search.');
+        setLiveError(err instanceof Error ? err.message : 'Unable to complete YouTube Music search.');
       } finally {
         if (!controller.signal.aborted) {
           setLoadingLive(false);
@@ -116,7 +103,7 @@ export const SearchScreen: React.FC = () => {
     [addSearchQuery, registerLiveTracks, showToast],
   );
 
-  // Instant search-as-you-type across BOTH Spotify & YouTube Music
+  // Instant search-as-you-type strictly on YouTube Music
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2 || trimmed === lastSearchedQuery) return;
@@ -153,21 +140,20 @@ export const SearchScreen: React.FC = () => {
     }
   };
 
-  const activeLiveList =
-    sourceTab === 'all' ? allLiveTracks : sourceTab === 'youtube' ? youtubeTracks : spotifyTracks;
+  const activeLiveList = youtubeTracks;
 
   return (
     <div className="space-y-7 pb-10">
       <div>
         <p className="text-xs uppercase tracking-widest text-cyan-300/75 font-medium">
-          Unified Spotify + YouTube Music Search
+          Direct YouTube Music Search
         </p>
         <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white mt-1">
           Find Any Song
         </h1>
       </div>
 
-      {/* Unified Live Search Bar */}
+      {/* Live YouTube Music Search Bar */}
       <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2.5">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-white/45 absolute left-4 top-1/2 -translate-y-1/2" />
@@ -175,7 +161,7 @@ export const SearchScreen: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search any song, artist, remix, album, or lyric on Spotify & YouTube Music..."
+            placeholder="Search any song, artist, remix, or album on YouTube Music..."
             className="w-full h-12 pl-11 pr-10 rounded-2xl liquid-glass text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-cyan-300/40 transition"
           />
           {query && (
@@ -198,7 +184,7 @@ export const SearchScreen: React.FC = () => {
           className="h-12 px-5 rounded-2xl bg-white text-black font-semibold text-xs flex items-center justify-center gap-2 hover:bg-white/90 transition active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-45"
         >
           {loadingLive ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-          Search Both
+          Search
         </button>
       </form>
 
@@ -234,18 +220,6 @@ export const SearchScreen: React.FC = () => {
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         <button
           type="button"
-          onClick={() => setSourceTab('all')}
-          className={`h-9 px-4 rounded-xl text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
-            sourceTab === 'all'
-              ? 'bg-white text-black font-semibold shadow-sm'
-              : 'liquid-glass-subtle text-white/70 hover:text-white'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          All Sources {allLiveTracks.length > 0 ? `(${allLiveTracks.length})` : ''}
-        </button>
-        <button
-          type="button"
           onClick={() => setSourceTab('youtube')}
           className={`h-9 px-4 rounded-xl text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
             sourceTab === 'youtube'
@@ -255,18 +229,6 @@ export const SearchScreen: React.FC = () => {
         >
           <Youtube className="w-3.5 h-3.5" />
           YouTube Music {youtubeTracks.length > 0 ? `(${youtubeTracks.length})` : ''}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSourceTab('spotify')}
-          className={`h-9 px-4 rounded-xl text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
-            sourceTab === 'spotify'
-              ? 'bg-white text-black font-semibold shadow-sm'
-              : 'liquid-glass-subtle text-white/70 hover:text-white'
-          }`}
-        >
-          <Globe className="w-3.5 h-3.5" />
-          Spotify {spotifyTracks.length > 0 ? `(${spotifyTracks.length})` : ''}
         </button>
         <button
           type="button"
@@ -287,21 +249,11 @@ export const SearchScreen: React.FC = () => {
         </div>
       )}
 
-      {(sourceTab === 'spotify' || sourceTab === 'all') && spotifyNote && (
-        <p className="text-xs text-white/50">{spotifyNote}</p>
-      )}
-
-      {/* Live Combined / YouTube Music / Spotify Results */}
+      {/* Live YouTube Music Results */}
       {sourceTab !== 'library' ? (
         <section key={sourceTab} className="space-y-3 animate-panel-enter">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-semibold text-white">
-              {sourceTab === 'all'
-                ? 'Combined Spotify & YouTube Music'
-                : sourceTab === 'youtube'
-                  ? 'YouTube Music Results'
-                  : 'Spotify Results'}
-            </h2>
+            <h2 className="font-display text-lg font-semibold text-white">YouTube Music Results</h2>
             {activeLiveList.length > 0 && (
               <button
                 type="button"
@@ -318,12 +270,12 @@ export const SearchScreen: React.FC = () => {
             {loadingLive ? (
               <div className="py-12 flex items-center justify-center gap-2.5 text-sm text-white/65">
                 <Loader2 className="w-4 h-4 text-cyan-300 animate-spin" />
-                Searching Spotify &amp; YouTube Music in parallel...
+                Searching YouTube Music…
               </div>
             ) : activeLiveList.length === 0 ? (
               <div className="py-12 text-center space-y-4">
                 <p className="text-sm text-white/60">
-                  Start typing any song, artist, album, or remix to pull live streams &amp; album covers from both Spotify and YouTube Music.
+                  Start typing any song, artist, album, or remix to pull direct studio streams from YouTube Music.
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
                   {['Daft Punk', 'The Weeknd', 'Frank Ocean', 'SZA', 'Travis Scott', 'Billie Eilish'].map((sample) => (

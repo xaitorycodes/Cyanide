@@ -1,5 +1,4 @@
 const net = require('net');
-const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -31,6 +30,12 @@ function getIpcPath(index) {
   return path.join(base, `discord-ipc-${index}`);
 }
 
+function clampDiscordText(raw, fallback) {
+  const cleaned = String(raw || fallback || 'Cyanide').trim().slice(0, 128);
+  if (cleaned.length < 2) return `${cleaned || 'C'} `;
+  return cleaned;
+}
+
 /**
  * Zero-dependency Discord Desktop Local IPC client for Cyanide.
  * Automatically detects when Discord is running in the background on Windows/macOS/Linux
@@ -46,6 +51,7 @@ class DiscordIpcManager {
     this.lastActivity = null;
     this.pollTimer = null;
     this.recvBuffer = Buffer.alloc(0);
+    this.overrideClientId = '';
     this.status = {
       connected: false,
       running: false,
@@ -53,9 +59,21 @@ class DiscordIpcManager {
     };
   }
 
+  setClientId(id) {
+    const clean = String(id || '').trim();
+    if (/^\d{15,22}$/.test(clean) && clean !== this.overrideClientId) {
+      this.overrideClientId = clean;
+      if (!this.connected && !this.connecting) {
+        this.tryConnect();
+      }
+    }
+  }
+
   getClientId() {
-    const id = (process.env.DISCORD_CLIENT_ID || '').trim();
-    return /^\d{15,22}$/.test(id) ? id : '';
+    const envId = (process.env.DISCORD_CLIENT_ID || '').trim();
+    if (/^\d{15,22}$/.test(envId)) return envId;
+    if (/^\d{15,22}$/.test(this.overrideClientId)) return this.overrideClientId;
+    return '';
   }
 
   getStatus() {
@@ -81,7 +99,7 @@ class DiscordIpcManager {
       if (!this.connected && !this.connecting) {
         this.tryConnect();
       }
-    }, 10_000);
+    }, 5_000);
   }
 
   stop() {
@@ -115,7 +133,7 @@ class DiscordIpcManager {
       this.emitStatus({
         connected: false,
         running: false,
-        reason: 'Add DISCORD_CLIENT_ID to .env to broadcast to Discord automatically',
+        reason: 'Waiting for Discord App ID (f00lish.xyz Worker or local .env)',
       });
       return;
     }
@@ -128,7 +146,7 @@ class DiscordIpcManager {
         this.emitStatus({
           connected: false,
           running: false,
-          reason: 'Discord Desktop not detected in background (auto-checking every 10s)',
+          reason: 'Discord Desktop not detected in background (auto-checking every 5s)',
         });
         return;
       }
@@ -201,8 +219,22 @@ class DiscordIpcManager {
       if (op === OP_PING && this.socket) {
         this.socket.write(encodeFrame(OP_PONG, parsed));
       } else if (op === OP_CLOSE) {
+        const closeMsg = parsed?.message ? `Discord closed (${parsed.message})` : 'Discord closed connection';
         this.destroySocket();
+        this.emitStatus({
+          connected: false,
+          running: false,
+          reason: closeMsg,
+        });
         return;
+      } else if (op === OP_FRAME && parsed?.evt === 'ERROR') {
+        const errMsg = parsed?.data?.message || 'Discord rejected Rich Presence payload';
+        this.emitStatus({
+          connected: this.connected,
+          running: true,
+          username: this.username || undefined,
+          reason: `Discord error: ${errMsg}`,
+        });
       } else if (op === OP_FRAME && parsed?.cmd === 'DISPATCH' && parsed?.evt === 'READY') {
         this.connected = true;
         this.connecting = false;
@@ -260,18 +292,21 @@ class DiscordIpcManager {
 
     const activity = {
       type: 2, // Listening to
-      details: String(payload.title || 'Cyanide').slice(0, 128),
-      state: `by ${String(payload.artist || 'Unknown Artist')}`.slice(0, 128),
-      assets: {
-        large_image:
-          typeof payload.artworkUrl === 'string' && payload.artworkUrl.startsWith('https://')
-            ? payload.artworkUrl.slice(0, 256)
-            : 'cyanide_logo',
-        large_text: String(payload.album || 'Cyanide Desktop').slice(0, 128),
-        small_text: payload.isPlaying ? 'Playing on Cyanide' : 'Paused on Cyanide',
-      },
+      details: clampDiscordText(payload.title, 'Cyanide'),
+      state: clampDiscordText(
+        payload.isPlaying ? `by ${payload.artist || 'Unknown Artist'}` : `Paused · ${payload.artist || 'Cyanide'}`,
+        'Cyanide',
+      ),
       instance: false,
     };
+
+    // Only attach valid HTTPS artwork URLs so Discord never rejects missing developer asset keys
+    if (typeof payload.artworkUrl === 'string' && payload.artworkUrl.startsWith('https://')) {
+      activity.assets = {
+        large_image: payload.artworkUrl.slice(0, 256),
+        large_text: clampDiscordText(payload.album || 'Cyanide', 'Cyanide'),
+      };
+    }
 
     if (payload.isPlaying && dur > 0) {
       const start = nowSec - pos;

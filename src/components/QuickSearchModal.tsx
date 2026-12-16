@@ -140,7 +140,7 @@ export const QuickSearchModal: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search any song on Spotify & YouTube Music, or jump to a screen..."
+            placeholder="Search any song on YouTube Music, or jump to a screen..."
             className="flex-1 bg-transparent text-sm text-white placeholder:text-white/40 focus:outline-none"
           />
           <button
@@ -157,7 +157,7 @@ export const QuickSearchModal: React.FC = () => {
           {liveResults.length > 0 && (
             <div>
               <p className="px-3 py-1 text-[11px] font-medium uppercase tracking-wider text-cyan-300/80">
-                Spotify &amp; YouTube Music Live
+                YouTube Music Live
               </p>
               {liveResults.map((track) => (
                 <button

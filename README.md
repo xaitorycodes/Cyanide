@@ -34,13 +34,22 @@ A sleek, high-craft desktop & web music player combining YouTube Music full-leng
    ```
    Opens at `http://localhost:3000`.
 
-## Spotify OAuth Redirect via `f00lish.xyz` (Cloudflare)
+## Public Cloud Backend on `f00lish.xyz` (Cloudflare Worker)
 
-Cyanide routes Spotify sign-in through `https://f00lish.xyz/auth/spotify/callback` and forwards the authorization code safely back to Cyanide (web or Windows `.exe`).
+To ship a **public Windows `.exe`** without ever putting private API keys inside GitHub or the installer, deploy `/cloudflare/cyanide-api-worker.js` to Cloudflare Workers:
 
-- **Option A — Cloudflare Worker**: Deploy `/cloudflare/spotify-redirect-worker.js` and bind route `f00lish.xyz/auth/spotify/callback*`.
-- **Option B — Cloudflare Pages / Static Hosting**: Drop `/cloudflare/auth/spotify/callback/index.html` into your `f00lish.xyz` site at `/auth/spotify/callback/index.html`.
-- In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), add `https://f00lish.xyz/auth/spotify/callback` under **Redirect URIs**.
+1. In Cloudflare Dashboard → **Workers & Pages** → create a Worker and paste `/cloudflare/cyanide-api-worker.js`.
+2. Add two routes on `f00lish.xyz`:
+   - `f00lish.xyz/auth/*`
+   - `f00lish.xyz/api/cyanide/*`
+3. Under the Worker's **Settings → Variables and Secrets**, add:
+   - `GEMINI_API_KEY` *(Secret)*
+   - `SPOTIFY_CLIENT_ID` *(Text)* & `SPOTIFY_CLIENT_SECRET` *(Secret)*
+   - `GOOGLE_CLIENT_ID` *(Text)* & `GOOGLE_CLIENT_SECRET` *(Secret)*
+   - `DISCORD_CLIENT_ID` *(Text)*
+4. Add `https://f00lish.xyz/auth/spotify/callback` in the Spotify Developer Dashboard and `https://f00lish.xyz/auth/google/callback` in Google Cloud Console under **Redirect URIs**.
+
+Once deployed, any public `Cyanide-Setup.exe` build automatically connects to `https://f00lish.xyz` with zero `.env` setup required by end users.
 
 ## Building the Windows Installer (`.exe`)
 

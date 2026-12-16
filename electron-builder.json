@@ -2,6 +2,7 @@
   "appId": "app.cyanide.player.windows",
   "productName": "Cyanide",
   "electronVersion": "35.1.5",
+  "publish": null,
   "directories": {
     "output": "release-win"
   },

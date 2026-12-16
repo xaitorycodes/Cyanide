@@ -1,0 +1,218 @@
+2026-12-16T05:33:52.3212973Z Current runner version: '2.338.2'
+2026-12-16T05:33:52.3309111Z ##[group]Runner Image Provisioner
+2026-12-16T05:33:52.3310375Z Hosted Compute Agent
+2026-12-16T05:33:52.3311236Z Version: 20261207.648
+2026-12-16T05:33:52.3312193Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-16T05:33:52.3313433Z Build Date: 2026-12-07T12:11:09Z
+2026-12-16T05:33:52.3314754Z Worker ID: {a6567256-17c9-4336-8ff7-536d8ea96358}
+2026-12-16T05:33:52.3315858Z Region: centralus
+2026-12-16T05:33:52.3316769Z Cloud: Azure
+2026-12-16T05:33:52.3317616Z ##[endgroup]
+2026-12-16T05:33:52.3319619Z ##[group]Operating System
+2026-12-16T05:33:52.3320706Z Microsoft Windows Server 2025
+2026-12-16T05:33:52.3321662Z 10.0.26100
+2026-12-16T05:33:52.3322506Z Datacenter
+2026-12-16T05:33:52.3323367Z ##[endgroup]
+2026-12-16T05:33:52.3324273Z ##[group]Runner Image
+2026-12-16T05:33:52.3325233Z Image: windows-2025-vs2026
+2026-12-16T05:33:52.3326170Z Version: 20261207.335.1
+2026-12-16T05:33:52.3328778Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261207.335/images/windows/Windows2025-VS2026-Readme.md
+2026-12-16T05:33:52.3331904Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261207.335
+2026-12-16T05:33:52.3334210Z ##[endgroup]
+2026-12-16T05:33:52.3336473Z ##[group]GITHUB_TOKEN Permissions
+2026-12-16T05:33:52.3339013Z Contents: read
+2026-12-16T05:33:52.3339888Z Metadata: read
+2026-12-16T05:33:52.3340819Z Packages: read
+2026-12-16T05:33:52.3341706Z ##[endgroup]
+2026-12-16T05:33:52.3344580Z Secret source: Actions
+2026-12-16T05:33:52.3345948Z Cache mode: write
+2026-12-16T05:33:52.3347001Z Prepare workflow directory
+2026-12-16T05:33:52.3862607Z Prepare all required actions
+2026-12-16T05:33:52.3937034Z Getting action download info
+2026-12-16T05:33:52.8153252Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-16T05:33:52.9552980Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-12-16T05:33:53.1653240Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-16T05:33:53.5601646Z Complete job name: build-windows
+2026-12-16T05:33:53.7281736Z ##[group]Run actions/checkout@v4
+2026-12-16T05:33:53.7283120Z with:
+2026-12-16T05:33:53.7283865Z   repository: xaitorycodes/cyanide
+2026-12-16T05:33:53.7291708Z   token: ***
+2026-12-16T05:33:53.7292438Z   ssh-strict: true
+2026-12-16T05:33:53.7293180Z   ssh-user: git
+2026-12-16T05:33:53.7293920Z   persist-credentials: true
+2026-12-16T05:33:53.7294752Z   clean: true
+2026-12-16T05:33:53.7295500Z   sparse-checkout-cone-mode: true
+2026-12-16T05:33:53.7296385Z   fetch-depth: 1
+2026-12-16T05:33:53.7297113Z   fetch-tags: false
+2026-12-16T05:33:53.7297866Z   show-progress: true
+2026-12-16T05:33:53.7298632Z   lfs: false
+2026-12-16T05:33:53.7299336Z   submodules: false
+2026-12-16T05:33:53.7300099Z   set-safe-directory: true
+2026-12-16T05:33:53.7300978Z   allow-unsafe-pr-checkout: false
+2026-12-16T05:33:53.7302170Z ##[endgroup]
+2026-12-16T05:33:54.5943465Z Syncing repository: xaitorycodes/cyanide
+2026-12-16T05:33:54.5946268Z ##[group]Getting Git version info
+2026-12-16T05:33:54.5947388Z Working directory is 'D:\a\cyanide\cyanide'
+2026-12-16T05:33:54.5949139Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T05:33:54.5950084Z git version 2.56.1.windows.2
+2026-12-16T05:33:54.5953289Z ##[endgroup]
+2026-12-16T05:33:54.5958436Z Temporarily overriding HOME='D:\a\_temp\753632d2-54d7-4f7e-9925-a6383c84bc97' before making global git config changes
+2026-12-16T05:33:54.5960176Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T05:33:54.5961877Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\cyanide\cyanide
+2026-12-16T05:33:54.5965307Z Deleting the contents of 'D:\a\cyanide\cyanide'
+2026-12-16T05:33:54.5966720Z ##[group]Initializing the repository
+2026-12-16T05:33:54.5971043Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\cyanide\cyanide
+2026-12-16T05:33:55.5988128Z Initialized empty Git repository in D:/a/cyanide/cyanide/.git/
+2026-12-16T05:33:55.5997502Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/xaitorycodes/cyanide
+2026-12-16T05:33:55.5999768Z ##[endgroup]
+2026-12-16T05:33:55.6000543Z ##[group]Disabling automatic garbage collection
+2026-12-16T05:33:55.6001309Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-16T05:33:55.6003099Z ##[endgroup]
+2026-12-16T05:33:55.6004078Z ##[group]Setting up auth
+2026-12-16T05:33:55.6004930Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T05:33:55.6007255Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T05:33:56.4028458Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T05:33:56.4436635Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T05:33:57.0339046Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T05:33:57.0763212Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T05:33:57.7022068Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-16T05:33:57.7543496Z ##[endgroup]
+2026-12-16T05:33:57.7571888Z ##[group]Fetching the repository
+2026-12-16T05:33:57.7595203Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +f0cc9414728d6760d051029a75c6c2dc2bd31fc1:refs/remotes/origin/main
+2026-12-16T05:33:58.9606575Z From https://github.com/xaitorycodes/cyanide
+2026-12-16T05:33:58.9609005Z  * [new ref]         f0cc9414728d6760d051029a75c6c2dc2bd31fc1 -> origin/main
+2026-12-16T05:33:58.9642537Z ##[endgroup]
+2026-12-16T05:33:58.9643507Z ##[group]Determining the checkout info
+2026-12-16T05:33:58.9645644Z ##[endgroup]
+2026-12-16T05:33:58.9656786Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-16T05:33:59.0264538Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-16T05:33:59.0679417Z ##[group]Checking out the ref
+2026-12-16T05:33:59.0698055Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2026-12-16T05:33:59.1876370Z Switched to a new branch 'main'
+2026-12-16T05:33:59.1975790Z branch 'main' set up to track 'origin/main'.
+2026-12-16T05:33:59.2022973Z ##[endgroup]
+2026-12-16T05:33:59.2540429Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-16T05:33:59.2924920Z f0cc9414728d6760d051029a75c6c2dc2bd31fc1
+2026-12-16T05:33:59.3655395Z ##[group]Run actions/setup-node@v4
+2026-12-16T05:33:59.3655728Z with:
+2026-12-16T05:33:59.3655933Z   node-version: 22
+2026-12-16T05:33:59.3656152Z   always-auth: false
+2026-12-16T05:33:59.3656362Z   check-latest: false
+2026-12-16T05:33:59.3658606Z   token: ***
+2026-12-16T05:33:59.3658785Z ##[endgroup]
+2026-12-16T05:33:59.5823115Z (node:9040) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T05:33:59.5824658Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T05:33:59.5826245Z Found in cache @ C:\hostedtoolcache\windows\node\22.23.5\x64
+2026-12-16T05:33:59.5828592Z ##[group]Environment details
+2026-12-16T05:34:04.4812766Z node: v22.23.5
+2026-12-16T05:34:04.4813540Z npm: 10.9.9
+2026-12-16T05:34:04.4814072Z yarn: 1.22.22
+2026-12-16T05:34:04.4814968Z ##[endgroup]
+2026-12-16T05:34:04.5135265Z ##[group]Run npm install
+2026-12-16T05:34:04.5135604Z [36;1mnpm install[0m
+2026-12-16T05:34:04.5757541Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:34:04.5758032Z ##[endgroup]
+2026-12-16T05:34:45.6692786Z npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2026-12-16T05:34:47.2082150Z npm warn deprecated glob@11.1.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+2026-12-16T05:35:01.9094740Z 
+2026-12-16T05:35:01.9097163Z added 464 packages, and audited 471 packages in 56s
+2026-12-16T05:35:01.9098804Z 
+2026-12-16T05:35:01.9099114Z 131 packages are looking for funding
+2026-12-16T05:35:01.9099993Z   run `npm fund` for details
+2026-12-16T05:35:01.9100271Z 
+2026-12-16T05:35:01.9101049Z 4 moderate severity vulnerabilities
+2026-12-16T05:35:01.9101315Z 
+2026-12-16T05:35:01.9101942Z To address all issues (including breaking changes), run:
+2026-12-16T05:35:01.9102468Z   npm audit fix --force
+2026-12-16T05:35:01.9102679Z 
+2026-12-16T05:35:01.9102851Z Run `npm audit` for details.
+2026-12-16T05:35:02.5345810Z ##[group]Run npm run build:win:prepare
+2026-12-16T05:35:02.5346487Z [36;1mnpm run build:win:prepare[0m
+2026-12-16T05:35:02.5419298Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:35:02.5419668Z ##[endgroup]
+2026-12-16T05:35:03.9587040Z 
+2026-12-16T05:35:03.9587563Z > yumaplayer-web@1.2.0 build:win:prepare
+2026-12-16T05:35:03.9588264Z > npm run build && node scripts/bundle-server.mjs
+2026-12-16T05:35:03.9588626Z 
+2026-12-16T05:35:03.9588638Z 
+2026-12-16T05:35:03.9588824Z > yumaplayer-web@1.2.0 build
+2026-12-16T05:35:03.9589267Z > tsc -b && vite build
+2026-12-16T05:35:03.9589487Z 
+2026-12-16T05:35:11.6237029Z [36mvite v6.4.6 [32mbuilding for production...[36m[39m
+2026-12-16T05:35:11.7524507Z transforming...
+2026-12-16T05:35:16.2493088Z [32m✓[39m 1662 modules transformed.
+2026-12-16T05:35:16.4485734Z rendering chunks...
+2026-12-16T05:35:16.6525272Z [33m
+2026-12-16T05:35:16.6525754Z computing gzip size...
+2026-12-16T05:35:16.6532473Z (!) Some chunks are larger than 500 kB after minification. Consider:
+2026-12-16T05:35:16.6533760Z [2mdist/[22m[32mmanifest.webmanifest                        [39m[1m[2m  0.64 kB[22m[1m[22m
+2026-12-16T05:35:16.6535031Z - Using dynamic import() to code-split the application
+2026-12-16T05:35:16.6536351Z [2mdist/[22m[32mindex.html                                  [39m[1m[2m  1.98 kB[22m[1m[22m[2m │ gzip:   0.81 kB[22m
+2026-12-16T05:35:16.6569835Z - Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+2026-12-16T05:35:16.6571778Z [2mdist/[22m[35massets/index-DUOB_bvx.css                   [39m[1m[2m 82.86 kB[22m[1m[22m[2m │ gzip:  12.87 kB[22m
+2026-12-16T05:35:16.6573608Z - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.[39m
+2026-12-16T05:35:16.6575410Z [2mdist/[22m[36massets/workbox-window.prod.es5-BBnX5xw4.js  [39m[1m[2m  5.75 kB[22m[1m[22m[2m │ gzip:   2.36 kB[22m
+2026-12-16T05:35:16.6649059Z [2mdist/[22m[36massets/index-Mpddk7M6.js                    [39m[1m[33m521.55 kB[39m[22m[2m │ gzip: 143.43 kB[22m
+2026-12-16T05:35:16.6650378Z [32m✓ built in 4.96s[39m
+2026-12-16T05:35:21.0314916Z 
+2026-12-16T05:35:22.0335329Z [36mPWA v2.0.0[39m
+2026-12-16T05:35:22.0336098Z mode      [35mgenerateSW[39m
+2026-12-16T05:35:22.0336730Z precache  [32m24 entries[39m [2m(2507.11 KiB)[22m
+2026-12-16T05:35:22.0337254Z files generated
+2026-12-16T05:35:22.0337799Z   [2mdist/sw.js[22m
+2026-12-16T05:35:22.0338401Z   [2mdist/workbox-835c8c05.js[22m
+2026-12-16T05:35:22.9249675Z Bundled Windows Electron backend -> dist-electron/server.mjs
+2026-12-16T05:35:22.9885950Z ##[group]Run npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json
+2026-12-16T05:35:22.9886709Z [36;1mnpx --yes electron-builder --win nsis portable --x64 --config electron-builder.json[0m
+2026-12-16T05:35:22.9959195Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:35:22.9959545Z ##[endgroup]
+2026-12-16T05:35:44.5454577Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-12-16T05:35:47.7328461Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+2026-12-16T05:35:47.9682866Z npm warn deprecated rimraf@2.6.3: Rimraf versions prior to v4 are no longer supported
+2026-12-16T05:35:55.1706060Z npm warn deprecated boolean@3.2.0: Package no longer supported. Contact Support at https://www.npmjs.com/support for more info.
+2026-12-16T05:36:25.8193139Z   • electron-builder  version=26.18.0 os=10.0.26100
+2026-12-16T05:36:25.8200359Z   • Implicit publishing triggered by CI detection. This behavior will be disabled in electron-builder v27. Please use --publish explicitly.
+2026-12-16T05:36:25.8322769Z   • loaded configuration  file=D:\a\cyanide\cyanide\electron-builder.json
+2026-12-16T05:36:25.8374505Z   • description is missed in the package.json  appPackageFile=D:\a\cyanide\cyanide\package.json
+2026-12-16T05:36:25.8376460Z   • author is missed in the package.json  appPackageFile=D:\a\cyanide\cyanide\package.json
+2026-12-16T05:36:26.8942745Z   • packageManager not detected by file, falling back to environment detection  resolvedPackageManager=npm detected=D:\a\cyanide\cyanide
+2026-12-16T05:36:27.4522074Z   • executing @electron/rebuild  electronVersion=35.1.5 arch=x64 buildFromSource=false workspaceRoot=D:\a\cyanide\cyanide projectDir=./ appDir=./
+2026-12-16T05:36:27.4523808Z   • installing native dependencies  arch=x64
+2026-12-16T05:36:28.4266548Z   • completed installing native dependencies
+2026-12-16T05:36:28.4268498Z   • packaging       platform=win32 arch=x64 electron=35.1.5 appOutDir=release-win\win-unpacked
+2026-12-16T05:36:28.4269335Z   • downloaded      label=electron progress=100%
+2026-12-16T05:36:35.0611207Z   • downloaded electron zip extracted successfully  output=D:\a\cyanide\cyanide\release-win\win-unpacked
+2026-12-16T05:36:35.0853783Z   • searching for node modules  pm=npm searchDir=D:\a\cyanide\cyanide
+2026-12-16T05:36:38.8951953Z   • duplicate dependency references  dependencies=["debug@4.4.3","fetch-blob@3.2.0","gaxios@7.3.1","ecdsa-sig-formatter@1.0.11","@types/express@5.0.6","@types/node@26.6.12","@types/node@26.6.12","@types/node@26.6.12","@types/node@26.6.12","@types/node@26.6.12","mime-types@3.0.2","debug@4.4.3","http-errors@2.0.1","on-finished@2.4.2","qs@6.17.2","http-errors@2.0.1","iconv-lite@0.7.3","type-is@2.1.0","debug@4.4.3","on-finished@2.4.2","get-intrinsic@1.3.0","call-bind-apply-helpers@1.0.2","es-object-atoms@1.1.2","call-bind-apply-helpers@1.0.2","es-object-atoms@1.1.2","call-bound@1.0.4","get-intrinsic@1.3.0","side-channel-map@1.0.1","debug@4.4.3","debug@4.4.3","http-errors@2.0.1","mime-types@3.0.2","on-finished@2.4.2","send@1.2.1","mime-types@3.0.2","debug@4.4.3","@types/node@26.6.12","@jridgewell/trace-mapping@0.3.31","tinyglobby@0.2.17","tsx@4.23.16","ajv@8.20.0","@babel/parser@7.29.20","@babel/types@7.29.20","@jridgewell/gen-mapping@0.3.13","@jridgewell/trace-mapping@0.3.31","browserslist@4.29.6","@babel/core@7.29.20","@babel/helper-module-imports@7.29.17","@babel/traverse@7.29.20","@babel/template@7.29.17","@babel/types@7.29.20","@babel/types@7.29.20","@babel/code-frame@7.29.20","@babel/parser@7.29.20","@babel/types@7.29.20","@babel/code-frame@7.29.20","@babel/generator@7.29.20","@babel/parser@7.29.20","@babel/template@7.29.17","@babel/types@7.29.20","debug@4.4.3","@jridgewell/gen-mapping@0.3.13","@jridgewell/trace-mapping@0.3.31","debug@4.4.3","@babel/core@7.29.20","@babel/helper-compilation-targets@7.29.17","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/types@7.29.20","@babel/core@7.29.20","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/plugin-transform-optional-chaining@7.29.17","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-annotate-as-pure@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-annotate-as-pure@7.29.17","@babel/template@7.29.17","@babel/traverse@7.29.20","@babel/types@7.29.20","@babel/traverse@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-module-imports@7.29.17","@babel/helper-remap-async-to-generator@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-annotate-as-pure@7.29.17","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/traverse@7.29.20","@babel/types@7.29.20","@babel/types@7.29.20","@babel/helper-replace-supers@7.29.17","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-create-class-features-plugin@7.29.20","@babel/core@7.29.20","@babel/types@7.29.20","@babel/helper-compilation-targets@7.29.17","@babel/core@7.29.20","@babel/helper-member-expression-to-functions@7.29.18","@babel/helper-optimise-call-expression@7.29.17","@babel/traverse@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/template@7.29.17","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/plugin-transform-destructuring@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/core@7.29.20","@babel/helper-compilation-targets@7.29.17","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-module-transforms@7.29.20","@babel/core@7.29.20","@babel/helper-module-transforms@7.29.20","@babel/core@7.29.20","@babel/helper-module-transforms@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-module-transforms@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-compilation-targets@7.29.17","@babel/plugin-transform-destructuring@7.29.17","@babel/plugin-transform-parameters@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-replace-supers@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-create-class-features-plugin@7.29.20","@babel/core@7.29.20","@babel/helper-annotate-as-pure@7.29.17","@babel/helper-create-class-features-plugin@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-skip-transparent-expression-wrappers@7.29.17","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/helper-create-regexp-features-plugin@7.29.20","@babel/core@7.29.20","@babel/types@7.29.20","@babel/core@7.29.20","@babel/core@7.29.20","@babel/helper-compilation-targets@7.29.17","debug@4.4.3","resolve@1.22.14","@babel/core@7.29.20","@babel/helper-define-polyfill-provider@0.6.8","core-js-compat@3.51.0","@babel/core@7.29.20","@babel/helper-define-polyfill-provider@0.6.8","browserslist@4.29.6","@babel/core@7.29.20","@babel/traverse@7.29.20","@babel/types@7.29.20","rollup@4.71.1","@babel/parser@7.29.20","@babel/types@7.29.20","@babel/types@7.29.20","@babel/parser@7.29.20","@babel/types@7.29.20","@babel/types@7.29.20","rollup@4.71.1","@rollup/pluginutils@5.6.1","hasown@2.0.4","rollup@4.71.1","@rollup/pluginutils@5.6.1","rollup@4.71.1","rollup@4.71.1","terser@5.51.4","call-bind-apply-helpers@1.0.2","get-intrinsic@1.3.0","define-data-property@1.1.4","get-intrinsic@1.3.0","has-property-descriptors@1.0.2","call-bound@1.0.4","call-bound@1.0.4","is-array-buffer@3.0.5","array-buffer-byte-length@1.0.2","call-bind@1.0.9","define-properties@1.2.1","es-abstract@1.24.2","get-intrinsic@1.3.0","is-array-buffer@3.0.5","call-bind@1.0.9","call-bound@1.0.4","call-bound@1.0.4","is-data-view@1.0.3","call-bound@1.0.4","is-data-view@1.0.3","call-bound@1.0.4","is-data-view@1.0.3","es-object-atoms@1.1.2","get-intrinsic@1.3.0","hasown@2.0.4","es-object-atoms@1.1.2","call-bound@1.0.4","has-tostringtag@1.0.2","call-bound@1.0.4","safe-regex-test@1.1.0","call-bind@1.0.9","call-bound@1.0.4","has-property-descriptors@1.0.2","hasown@2.0.4","call-bound@1.0.4","get-intrinsic@1.3.0","get-proto@1.0.1","call-bound@1.0.4","get-intrinsic@1.3.0","define-properties@1.2.1","has-property-descriptors@1.0.2","dunder-proto@1.0.1","hasown@2.0.4","internal-slot@1.1.0","call-bind@1.0.9","call-bound@1.0.4","get-intrinsic@1.3.0","call-bound@1.0.4","get-intrinsic@1.3.0","is-typed-array@1.1.15","call-bound@1.0.4","has-tostringtag@1.0.2","hasown@2.0.4","call-bound@1.0.4","call-bound@1.0.4","has-tostringtag@1.0.2","which-typed-array@1.1.24","call-bound@1.0.4","call-bind@1.0.9","call-bound@1.0.4","define-properties@1.2.1","es-object-atoms@1.1.2","call-bound@1.0.4","get-intrinsic@1.3.0","safe-push-apply@1.0.0","regexp.prototype.flags@1.5.4","call-bind@1.0.9","call-bound@1.0.4","get-intrinsic@1.3.0","call-bound@1.0.4","is-regex@1.2.1","dunder-proto@1.0.1","es-object-atoms@1.1.2","internal-slot@1.1.0","call-bind@1.0.9","call-bound@1.0.4","define-data-property@1.1.4","define-properties@1.2.1","es-abstract@1.24.2","es-object-atoms@1.1.2","has-property-descriptors@1.0.2","safe-regex-test@1.1.0","call-bind@1.0.9","call-bound@1.0.4","define-properties@1.2.1","es-object-atoms@1.1.2","call-bind@1.0.9","define-properties@1.2.1","es-object-atoms@1.1.2","call-bound@1.0.4","is-typed-array@1.1.15","call-bind@1.0.9","has-proto@1.2.0","is-typed-array@1.1.15","available-typed-arrays@1.0.7","call-bind@1.0.9","for-each@0.3.5","is-typed-array@1.1.15","call-bind@1.0.9","define-properties@1.2.1","es-abstract@1.24.2","es-object-atoms@1.1.2","get-intrinsic@1.3.0","get-proto@1.0.1","call-bound@1.0.4","function.prototype.name@1.2.0","has-tostringtag@1.0.2","call-bound@1.0.4","get-proto@1.0.1","has-tostringtag@1.0.2","safe-regex-test@1.1.0","is-date-object@1.1.0","call-bound@1.0.4","call-bound@1.0.4","get-proto@1.0.1","has-tostringtag@1.0.2","safe-regex-test@1.1.0","is-regex@1.2.1","is-weakref@1.1.1","which-boxed-primitive@1.1.1","call-bound@1.0.4","get-intrinsic@1.3.0","which-typed-array@1.1.24","call-bind@1.0.9","for-each@0.3.5","is-typed-array@1.1.15","reflect.getprototypeof@1.0.10","call-bound@1.0.4","call-bound@1.0.4","has-tostringtag@1.0.2","call-bound@1.0.4","has-tostringtag@1.0.2","is-string@1.1.1","is-symbol@1.1.1","available-typed-arrays@1.0.7","call-bind@1.0.9","call-bound@1.0.4","for-each@0.3.5","get-proto@1.0.1","has-tostringtag@1.0.2","get-intrinsic@1.3.0","hasown@2.0.4","side-channel@1.1.1","call-bind@1.0.9","define-properties@1.2.1","get-proto@1.0.1","set-function-name@2.0.2","define-data-property@1.1.4","has-property-descriptors@1.0.2","side-channel@1.1.1","rollup@4.71.1","workbox-background-sync@7.4.1","workbox-routing@7.4.1","workbox-strategies@7.4.1","workbox-routing@7.4.1","workbox-strategies@7.4.1","workbox-cacheable-response@7.4.1","workbox-expiration@7.4.1","workbox-precaching@7.4.1","workbox-routing@7.4.1","workbox-strategies@7.4.1","workbox-routing@7.4.1","workbox-window@7.4.1"]
+2026-12-16T05:37:11.1953749Z   • updating asar integrity executable resource  executablePath=release-win\win-unpacked\Cyanide.exe
+2026-12-16T05:37:11.6959698Z   • no code signing certificate configured, signing is skipped  path=release-win\win-unpacked\Cyanide.exe
+2026-12-16T05:37:11.6987644Z   • no code signing certificate configured, signing is skipped  path=release-win\win-unpacked\resources\app.asar.unpacked\node_modules\@esbuild\win32-x64\esbuild.exe
+2026-12-16T05:37:11.7010457Z   • building        target=nsis file=release-win\Cyanide-Setup-1.2.0-x64.exe archs=x64 oneClick=false perMachine=false
+2026-12-16T05:37:11.8168211Z   • downloaded      label=7zip-win-x64.tar.gz progress=100%
+2026-12-16T05:38:29.3137634Z   • downloaded      label=nsis-3.0.4.1.7z progress=100%
+2026-12-16T05:38:29.9710135Z   • no code signing certificate configured, signing is skipped  path=C:\Users\RUNNER~1\AppData\Local\Temp\t-ToI7Ba\elevate-staging-1\resources\elevate.exe
+2026-12-16T05:38:30.4644870Z   • downloaded      label=nsis-resources-3.4.1.7z progress=100%
+2026-12-16T05:38:31.9618044Z   • no code signing certificate configured, signing is skipped  path=release-win\Cyanide-Setup-1.2.0-x64.__uninstaller.exe
+2026-12-16T05:38:33.8325708Z   • no code signing certificate configured, signing is skipped  path=release-win\Cyanide-Setup-1.2.0-x64.exe
+2026-12-16T05:38:33.8331510Z   • building block map  blockMapFile=release-win\Cyanide-Setup-1.2.0-x64.exe.blockmap
+2026-12-16T05:38:38.1769491Z   • building        target=portable file=release-win\Cyanide-Portable-1.2.0-x64.exe archs=x64
+2026-12-16T05:41:23.2544839Z   • no code signing certificate configured, signing is skipped  path=C:\Users\RUNNER~1\AppData\Local\Temp\t-ToI7Ba\elevate-staging-4\resources\elevate.exe
+2026-12-16T05:41:25.2656931Z   • no code signing certificate configured, signing is skipped  path=release-win\Cyanide-Portable-1.2.0-x64.exe
+2026-12-16T05:41:25.2710997Z   ⨯ GitHub Personal Access Token is not set, neither programmatically, nor using env "GH_TOKEN"
+2026-12-16T05:41:25.4236295Z ##[error]Process completed with exit code 1.
+2026-12-16T05:41:25.7098121Z Post job cleanup.
+2026-12-16T05:41:26.3810675Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T05:41:26.4732259Z git version 2.56.1.windows.2
+2026-12-16T05:41:30.6588851Z Temporarily overriding HOME='D:\a\_temp\248923a8-fec5-4fe4-9462-b3753c0da9f4' before making global git config changes
+2026-12-16T05:41:30.6590287Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T05:41:30.6591616Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\cyanide\cyanide
+2026-12-16T05:41:30.6593638Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T05:41:30.6596348Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T05:41:30.6599506Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T05:41:30.6600657Z http.https://github.com/.extraheader
+2026-12-16T05:41:30.6602286Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-12-16T05:41:30.6625196Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T05:41:30.6628090Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T05:41:30.6630743Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T05:41:31.9176404Z Cleaning up orphan processes
+2026-12-16T05:41:35.9149936Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
