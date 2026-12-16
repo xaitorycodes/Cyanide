@@ -1,0 +1,41 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('yumaDesktop', {
+  platform: 'windows',
+  minimize: () => ipcRenderer.send('yuma:window-control', 'minimize'),
+  toggleMaximize: () => ipcRenderer.send('yuma:window-control', 'maximize'),
+  close: () => ipcRenderer.send('yuma:window-control', 'close'),
+  onMediaKey: (callback) => {
+    const handler = (_event, key) => callback(key);
+    ipcRenderer.on('yuma:media-key', handler);
+    return () => ipcRenderer.removeListener('yuma:media-key', handler);
+  },
+  updateDiscordPresence: (payload) => ipcRenderer.invoke('yuma:discord-presence', payload),
+  getDiscordStatus: () => ipcRenderer.invoke('yuma:discord-status'),
+  onDiscordStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('yuma:discord-status', handler);
+    return () => ipcRenderer.removeListener('yuma:discord-status', handler);
+  },
+  applyDesktopDsp: (settings) => ipcRenderer.send('yuma:dsp-update', settings),
+  setMiniMode: (enabled) => ipcRenderer.send('yuma:mini-mode', Boolean(enabled)),
+  onMiniModeChanged: (callback) => {
+    const handler = (_event, enabled) => callback(Boolean(enabled));
+    ipcRenderer.on('yuma:mini-mode-changed', handler);
+    return () => ipcRenderer.removeListener('yuma:mini-mode-changed', handler);
+  },
+  startOAuth: (provider, url) => ipcRenderer.invoke('yuma:oauth-start', { provider, url }),
+  checkForUpdates: () => ipcRenderer.invoke('yuma:update-check'),
+  getUpdateState: () => ipcRenderer.invoke('yuma:update-state'),
+  installUpdate: () => ipcRenderer.invoke('yuma:update-install'),
+  onUpdateStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('yuma:update-status', handler);
+    return () => ipcRenderer.removeListener('yuma:update-status', handler);
+  },
+  onDesktopFft: (callback) => {
+    const handler = (_event, bins) => callback(bins);
+    ipcRenderer.on('yuma:fft-data', handler);
+    return () => ipcRenderer.removeListener('yuma:fft-data', handler);
+  },
+});

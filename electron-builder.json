@@ -1,0 +1,55 @@
+{
+  "appId": "app.cyanide.player.windows",
+  "productName": "Cyanide",
+  "electronVersion": "35.1.5",
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "xaitorycodes",
+      "repo": "cyanide"
+    }
+  ],
+  "directories": {
+    "output": "release-win"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "electron/**/*",
+    "public/cyanide-icon.ico",
+    "public/cyanide-icon.png",
+    "package.json",
+    "!node_modules/vite/**/*",
+    "!node_modules/typescript/**/*"
+  ],
+  "win": {
+    "artifactName": "Cyanide-Setup-${version}-${arch}.${ext}",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "public/cyanide-icon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Cyanide",
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false,
+    "include": "electron/installer.nsh",
+    "installerIcon": "public/cyanide-icon.ico",
+    "uninstallerIcon": "public/cyanide-icon.ico"
+  },
+  "portable": {
+    "artifactName": "Cyanide-Portable-${version}-${arch}.${ext}"
+  }
+}
