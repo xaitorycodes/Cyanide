@@ -1,0 +1,6 @@
+{
+  "name": "YumaPlayer",
+  "description": "Windows Liquid Glass audiophile music player with dual-deck Crossmix DSP, 3-tier AI-translated synced lyrics, 3D Spatial Stage, Music Together rooms, and local Hi-Res playback.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

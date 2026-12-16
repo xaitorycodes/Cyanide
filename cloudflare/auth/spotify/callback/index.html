@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cyanide — Completing Spotify Sign-In</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #050a12;
+        color: #f8fafc;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        text-align: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 420px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(56, 189, 248, 0.25);
+        border-radius: 20px;
+        padding: 28px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+      }
+      p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #94a3b8;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Connecting Spotify to Cyanide…</h1>
+      <p id="status">Forwarding your Spotify authorization securely back to Cyanide.</p>
+    </div>
+    <script>
+      (function () {
+        function decodeBase64Url(str) {
+          var b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4) b64 += '=';
+          return atob(b64);
+        }
+
+        function isAllowedCallback(rawUrl) {
+          try {
+            var u = new URL(rawUrl);
+            if (u.pathname !== '/auth/spotify/callback') return false;
+            var host = u.hostname.toLowerCase();
+            if (u.protocol === 'http:') return host === '127.0.0.1' || host === 'localhost';
+            if (u.protocol === 'https:') {
+              return host.endsWith('.run.app') || host === 'f00lish.xyz' || host.endsWith('.f00lish.xyz');
+            }
+            return false;
+          } catch (e) {
+            return false;
+          }
+        }
+
+        var params = new URLSearchParams(window.location.search);
+        var code = params.get('code');
+        var state = params.get('state') || '';
+        var error = params.get('error');
+
+        var target = 'http://127.0.0.1:38420/auth/spotify/callback';
+        var dot = state.indexOf('.');
+        if (dot > 0) {
+          try {
+            var candidate = decodeBase64Url(state.slice(dot + 1));
+            if (isAllowedCallback(candidate)) target = candidate;
+          } catch (e) {}
+        }
+
+        var dest = new URL(target);
+        if (code) dest.searchParams.set('code', code);
+        if (state) dest.searchParams.set('state', state);
+        if (error) dest.searchParams.set('error', error);
+
+        window.location.replace(dest.toString());
+      })();
+    </script>
+  </body>
+</html>

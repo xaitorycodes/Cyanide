@@ -1,0 +1,421 @@
+import React, { useEffect, useRef } from 'react';
+import { useYuma } from '../context/YumaContext';
+
+interface YTPlayerInstance {
+  loadVideoById: (videoId: string, startSeconds?: number) => void;
+  cueVideoById: (videoId: string, startSeconds?: number) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  stopVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
+  setVolume: (vol: number) => void;
+  mute: () => void;
+  unMute: () => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  getPlayerState: () => number;
+  setPlaybackRate: (suggestedRate: number) => void;
+  getPlaybackRate: () => number;
+  getAvailablePlaybackRates: () => number[];
+  destroy: () => void;
+}
+
+interface YTGlobal {
+  Player: new (
+    el: HTMLElement | string,
+    options: {
+      height: string;
+      width: string;
+      videoId?: string;
+      playerVars?: Record<string, string | number>;
+      events?: {
+        onReady?: (evt: { target: YTPlayerInstance }) => void;
+        onStateChange?: (evt: { data: number }) => void;
+        onError?: (evt: { data: number }) => void;
+      };
+    },
+  ) => YTPlayerInstance;
+  PlayerState: {
+    UNSTARTED: number;
+    ENDED: number;
+    PLAYING: number;
+    PAUSED: number;
+    BUFFERING: number;
+    CUED: number;
+  };
+}
+
+declare global {
+  interface Window {
+    YT?: YTGlobal;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<YTGlobal> | null = null;
+
+function loadYouTubeIframeApi(): Promise<YTGlobal> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<YTGlobal>((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.();
+      if (window.YT) resolve(window.YT);
+    };
+    if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      document.head.appendChild(tag);
+    }
+  });
+  return ytApiPromise;
+}
+
+/**
+ * Invisible YouTube IFrame Audio Deck synchronized with YumaContext.
+ * - Polls at 80ms ONLY while actively playing so lyrics never drift during buffering.
+ * - Guards ENDED against stale iframe transitions so tracks never skip mid-song.
+ * - Automatically recovers from embed-restricted videos (YT errors 101/150) by resolving
+ *   an alternate studio audio stream.
+ * - Optional SponsorBlock non-music intro skip to align music videos with studio lyrics.
+ */
+export const YouTubeAudioDeck: React.FC = () => {
+  const {
+    currentTrack,
+    isPlaying,
+    volume,
+    muted,
+    audioLab,
+    appearance,
+    externalSeekRequest,
+    syncExternalPosition,
+    syncExternalDuration,
+    syncExternalPlaying,
+    handleExternalTrackEnded,
+    handleExternalPlaybackError,
+  } = useYuma();
+
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<YTPlayerInstance | null>(null);
+  const readyRef = useRef(false);
+  const activeVideoIdRef = useRef<string | null>(null);
+  const lastLoadAtRef = useRef(0);
+  const lastReportedDurRef = useRef(0);
+  const introEndSecRef = useRef<number | null>(null);
+  const introSkippedForRef = useRef<string | null>(null);
+
+  const isPlayingRef = useRef(isPlaying);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const playbackRateRef = useRef(1);
+  const onEndedRef = useRef(handleExternalTrackEnded);
+  const onErrorRef = useRef(handleExternalPlaybackError);
+  const onPlayingChangeRef = useRef(syncExternalPlaying);
+  const onDurationChangeRef = useRef(syncExternalDuration);
+
+  const computedRate = Math.max(
+    0.25,
+    Math.min(2.0, audioLab.tempo * Math.pow(2, audioLab.pitchSemitones / 12)),
+  );
+  isPlayingRef.current = isPlaying;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+  playbackRateRef.current = computedRate;
+  onEndedRef.current = handleExternalTrackEnded;
+  onErrorRef.current = handleExternalPlaybackError;
+  onPlayingChangeRef.current = syncExternalPlaying;
+  onDurationChangeRef.current = syncExternalDuration;
+
+  const applyRateToPlayer = (p: YTPlayerInstance, desired: number) => {
+    try {
+      const avail = typeof p.getAvailablePlaybackRates === 'function' ? p.getAvailablePlaybackRates() : [];
+      if (Array.isArray(avail) && avail.length > 0) {
+        let nearest = avail[0];
+        let minDiff = Math.abs(avail[0] - desired);
+        for (const r of avail) {
+          const d = Math.abs(r - desired);
+          if (d < minDiff) {
+            minDiff = d;
+            nearest = r;
+          }
+        }
+        p.setPlaybackRate(nearest);
+      } else {
+        p.setPlaybackRate(desired);
+      }
+    } catch {
+      // ignore transient iframe errors
+    }
+  };
+
+  const videoId = currentTrack?.youtubeVideoId ?? null;
+
+  // Fetch SponsorBlock non-music intro segment if enabled
+  useEffect(() => {
+    introEndSecRef.current = null;
+    introSkippedForRef.current = null;
+    if (!videoId || !appearance.sponsorBlockEnabled) return;
+
+    const controller = new AbortController();
+    fetch(`/api/sponsorblock/segments?videoId=${encodeURIComponent(videoId)}`, {
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { segments?: { category: string; startSec: number; endSec: number }[] } | null) => {
+        if (controller.signal.aborted || !data?.segments?.length) return;
+        const intro = data.segments.find(
+          (s) =>
+            (s.category === 'music_offtopic' || s.category === 'intro') &&
+            s.startSec <= 3.5 &&
+            s.endSec >= 4.5 &&
+            s.endSec <= 65,
+        );
+        if (intro) {
+          introEndSecRef.current = intro.endSec;
+        }
+      })
+      .catch(() => {});
+
+    return () => controller.abort();
+  }, [videoId, appearance.sponsorBlockEnabled]);
+
+  // Initialize YT.Player once when first YouTube track is requested
+  useEffect(() => {
+    if (!videoId || playerRef.current || !hostRef.current) return;
+
+    let cancelled = false;
+    void loadYouTubeIframeApi().then((YT) => {
+      if (cancelled || !hostRef.current || playerRef.current) return;
+      const mount = document.createElement('div');
+      hostRef.current.innerHTML = '';
+      hostRef.current.appendChild(mount);
+
+      lastLoadAtRef.current = Date.now();
+      lastReportedDurRef.current = 0;
+
+      playerRef.current = new YT.Player(mount, {
+        height: '180',
+        width: '320',
+        videoId,
+        playerVars: {
+          autoplay: isPlayingRef.current ? 1 : 0,
+          controls: 0,
+          disablekb: 1,
+          modestbranding: 1,
+          rel: 0,
+          playsinline: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: (evt) => {
+            readyRef.current = true;
+            activeVideoIdRef.current = videoId;
+            lastLoadAtRef.current = Date.now();
+            evt.target.setVolume(Math.round(volumeRef.current * 100));
+            if (mutedRef.current) evt.target.mute();
+            else evt.target.unMute();
+            applyRateToPlayer(evt.target, playbackRateRef.current);
+            if (isPlayingRef.current) evt.target.playVideo();
+          },
+          onStateChange: (evt) => {
+            const p = playerRef.current;
+            const state = evt.data;
+
+            if (state === YT.PlayerState.PLAYING) {
+              onPlayingChangeRef.current(true);
+              if (p) {
+                applyRateToPlayer(p, playbackRateRef.current);
+                try {
+                  const dur = p.getDuration();
+                  if (Number.isFinite(dur) && dur > 10 && Math.abs(dur - lastReportedDurRef.current) > 1.5) {
+                    lastReportedDurRef.current = dur;
+                    onDurationChangeRef.current(dur);
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+              return;
+            }
+
+            if (state === YT.PlayerState.BUFFERING || state === YT.PlayerState.PAUSED || state === YT.PlayerState.CUED) {
+              onPlayingChangeRef.current(false);
+              return;
+            }
+
+            if (state === YT.PlayerState.ENDED) {
+              onPlayingChangeRef.current(false);
+              // Guard against premature ENDED firing right after loadVideoById or transient hiccups
+              const msSinceLoad = Date.now() - lastLoadAtRef.current;
+              if (msSinceLoad < 1600) return;
+
+              try {
+                const dur = p ? p.getDuration() : 0;
+                const cur = p ? p.getCurrentTime() : 0;
+                // Only advance if genuinely near the end of the track (or duration unavailable after >8s)
+                if (dur > 10 && cur < Math.max(5, dur - 4.5)) {
+                  // Spurious mid-song ENDED; attempt resume instead of skipping track
+                  if (isPlayingRef.current && p) {
+                    p.seekTo(cur, true);
+                    p.playVideo();
+                  }
+                  return;
+                }
+              } catch {
+                // ignore and proceed
+              }
+
+              onEndedRef.current();
+            }
+          },
+          onError: (evt) => {
+            onPlayingChangeRef.current(false);
+            const failedId = activeVideoIdRef.current;
+            if (failedId) {
+              onErrorRef.current(failedId, evt.data);
+            }
+          },
+        },
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  // Load new videoId or stop when switching away from YouTube track
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !readyRef.current) return;
+
+    if (!videoId) {
+      activeVideoIdRef.current = null;
+      onPlayingChangeRef.current(false);
+      p.pauseVideo();
+      return;
+    }
+
+    if (activeVideoIdRef.current !== videoId) {
+      activeVideoIdRef.current = videoId;
+      lastLoadAtRef.current = Date.now();
+      lastReportedDurRef.current = 0;
+      onPlayingChangeRef.current(false);
+      if (isPlaying) {
+        p.loadVideoById(videoId, 0);
+      } else {
+        p.cueVideoById(videoId, 0);
+      }
+    }
+  }, [videoId, isPlaying]);
+
+  // Sync play/pause
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !readyRef.current || !videoId) return;
+    if (isPlaying) {
+      p.playVideo();
+    } else {
+      onPlayingChangeRef.current(false);
+      p.pauseVideo();
+    }
+  }, [isPlaying, videoId]);
+
+  // Sync volume & mute
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !readyRef.current) return;
+    p.setVolume(Math.round(volume * 100));
+    if (muted || volume === 0) p.mute();
+    else p.unMute();
+  }, [volume, muted]);
+
+  // Sync live Tempo & Pitch playback rate directly to YouTube player
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !readyRef.current || !videoId) return;
+    applyRateToPlayer(p, computedRate);
+  }, [computedRate, videoId]);
+
+  // Sync explicit seek requests (including back-to-0 rewind!)
+  useEffect(() => {
+    const p = playerRef.current;
+    if (!p || !readyRef.current || !videoId || !externalSeekRequest) return;
+    try {
+      p.seekTo(Math.max(0, externalSeekRequest.sec), true);
+      if (isPlayingRef.current) {
+        p.playVideo();
+      }
+    } catch {
+      // ignore transient iframe errors
+    }
+  }, [externalSeekRequest, videoId]);
+
+  // High-precision 80ms position polling while actively playing (for tight Apple Music lyric sync)
+  useEffect(() => {
+    if (!videoId || !isPlaying) return;
+    const id = window.setInterval(() => {
+      const p = playerRef.current;
+      const YT = window.YT;
+      if (!p || !readyRef.current || !YT) return;
+      try {
+        const state = p.getPlayerState();
+        const activelyPlaying = state === YT.PlayerState.PLAYING;
+        onPlayingChangeRef.current(activelyPlaying);
+        if (!activelyPlaying) return;
+
+        const cur = p.getCurrentTime();
+        const dur = p.getDuration();
+        if (Number.isFinite(dur) && dur > 10 && Math.abs(dur - lastReportedDurRef.current) > 1.5) {
+          lastReportedDurRef.current = dur;
+          onDurationChangeRef.current(dur);
+        }
+
+        // Auto-skip SponsorBlock non-music intro once per track load
+        if (
+          introEndSecRef.current !== null &&
+          introSkippedForRef.current !== videoId &&
+          cur < introEndSecRef.current - 1.5 &&
+          cur < 3.5
+        ) {
+          introSkippedForRef.current = videoId;
+          p.seekTo(introEndSecRef.current, true);
+          syncExternalPosition(introEndSecRef.current);
+          return;
+        }
+
+        if (Number.isFinite(cur) && cur >= 0) {
+          syncExternalPosition(cur);
+        }
+      } catch {
+        // ignore transient iframe readiness errors
+      }
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [videoId, isPlaying, syncExternalPosition]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        playerRef.current?.destroy();
+      } catch {
+        // ignore
+      }
+      playerRef.current = null;
+      readyRef.current = false;
+    };
+  }, []);
+
+  return (
+    <div
+      ref={hostRef}
+      aria-hidden="true"
+      className="fixed -left-[9999px] -top-[9999px] w-[320px] h-[180px] opacity-0 pointer-events-none overflow-hidden"
+    />
+  );
+};
