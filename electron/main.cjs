@@ -7,6 +7,8 @@ const { DiscordIpcManager } = require('./discordIpc.cjs');
 
 let mainWindow = null;
 let oauthWindow = null;
+const IS_MAC = process.platform === 'darwin';
+let isQuitting = false;
 let tray = null;
 let discordIpc = null;
 
@@ -108,25 +110,48 @@ async function createWindow() {
 
   const iconIco = path.join(__dirname, '..', 'public', 'cyanide-icon.ico');
   const iconPng = path.join(__dirname, '..', 'public', 'cyanide-icon.png');
-  const winIcon = fs.existsSync(iconIco) ? iconIco : iconPng;
+  const winIcon = IS_MAC ? iconPng : fs.existsSync(iconIco) ? iconIco : iconPng;
+
+  // macOS keeps native traffic-light buttons over our custom title bar;
+  // Windows uses a frameless acrylic window with our own caption buttons.
+  const platformWindowOptions = IS_MAC
+    ? {
+        titleBarStyle: 'hiddenInset',
+        trafficLightPosition: { x: 16, y: 20 },
+        vibrancy: 'under-window',
+        visualEffectState: 'active',
+      }
+    : {
+        frame: false,
+        titleBarStyle: 'hidden',
+        backgroundMaterial: 'acrylic',
+        autoHideMenuBar: true,
+      };
 
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    frame: false,
-    titleBarStyle: 'hidden',
     backgroundColor: '#050a12',
-    backgroundMaterial: 'acrylic',
-    autoHideMenuBar: true,
     icon: winIcon,
+    ...platformWindowOptions,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+
+  // macOS convention: the red button hides the window (music keeps playing); Cmd+Q quits
+  if (IS_MAC) {
+    mainWindow.on('close', (e) => {
+      if (!isQuitting) {
+        e.preventDefault();
+        mainWindow?.hide();
+      }
+    });
+  }
 
   // Sign-in runs in a window managed by the main process (see yuma:oauth-start).
   // Any other https link opens in the default browser.
@@ -419,10 +444,12 @@ function setMiniMode(enabled) {
     mainWindow.setResizable(false);
     mainWindow.setMaximizable(false);
     mainWindow.setAlwaysOnTop(true, 'floating');
+    if (IS_MAC) mainWindow.setWindowButtonVisibility(false);
     mainWindow.setSkipTaskbar(false);
   } else {
     if (!savedBounds) return;
     mainWindow.setAlwaysOnTop(false);
+    if (IS_MAC) mainWindow.setWindowButtonVisibility(true);
     mainWindow.setResizable(true);
     mainWindow.setMaximizable(true);
     mainWindow.setMinimumSize(960, 640);
@@ -434,7 +461,26 @@ function setMiniMode(enabled) {
 }
 
 app.whenReady().then(async () => {
-  Menu.setApplicationMenu(null);
+  if (IS_MAC) {
+    // Standard macOS app menu so Cmd+Q, Cmd+W, Cmd+C/V and Cmd+M work
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        {
+          label: 'Playback',
+          submenu: [
+            { label: 'Play / Pause', accelerator: 'Space', registerAccelerator: false, click: () => mainWindow?.webContents.send('yuma:media-key', 'play-pause') },
+            { label: 'Next Track', accelerator: 'CmdOrCtrl+Right', click: () => mainWindow?.webContents.send('yuma:media-key', 'next') },
+            { label: 'Previous Track', accelerator: 'CmdOrCtrl+Left', click: () => mainWindow?.webContents.send('yuma:media-key', 'prev') },
+          ],
+        },
+        { role: 'windowMenu' },
+      ]),
+    );
+  } else {
+    Menu.setApplicationMenu(null);
+  }
   // Drop service-worker caches left by older builds so every update actually shows up.
   // Bounded by a timeout: a locked storage database must never block startup.
   const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
@@ -484,7 +530,7 @@ app.whenReady().then(async () => {
         { label: 'Play / Pause', click: () => mainWindow?.webContents.send('yuma:media-key', 'play-pause') },
         { label: 'Next Track', click: () => mainWindow?.webContents.send('yuma:media-key', 'next') },
         { type: 'separator' },
-        { label: 'Quit', click: () => app.quit() },
+        { label: 'Quit', click: () => { isQuitting = true; app.quit(); } },
       ]),
     );
     tray.on('click', () => mainWindow?.show());
@@ -531,10 +577,14 @@ async function checkForUpdates(manual = false) {
     const release = await res.json();
     const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
     const assets = Array.isArray(release.assets) ? release.assets : [];
-    const setupAsset =
-      assets.find((a) => typeof a.name === 'string' && /setup.*\.exe$/i.test(a.name)) ||
-      assets.find((a) => typeof a.name === 'string' && /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
-      assets.find((a) => typeof a.name === 'string' && /\.exe$/i.test(a.name));
+    const named = (re) => assets.find((a) => typeof a.name === 'string' && re.test(a.name));
+    const setupAsset = IS_MAC
+      ? named(process.arch === 'arm64' ? /arm64.*\.dmg$/i : /x64.*\.dmg$/i) ||
+        named(/universal.*\.dmg$/i) ||
+        named(/\.dmg$/i)
+      : named(/setup.*\.exe$/i) ||
+        assets.find((a) => typeof a.name === 'string' && /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
+        named(/\.exe$/i);
 
     if (latestVersion && compareSemver(latestVersion, app.getVersion()) > 0 && setupAsset?.browser_download_url) {
       broadcastUpdate({
@@ -592,6 +642,16 @@ async function downloadAndInstallUpdate() {
       writer.end();
     });
     broadcastUpdate({ state: 'ready', progress: 100 });
+    if (IS_MAC) {
+      // Open the downloaded .dmg so the user can drag the new Cyanide into Applications
+      const openErr = await shell.openPath(destPath);
+      if (openErr) throw new Error(openErr);
+      setTimeout(() => {
+        isQuitting = true;
+        app.quit();
+      }, 1500);
+      return { ok: true };
+    }
     // Launch the installer detached and quit Cyanide immediately so files aren't locked
     const child = spawn(destPath, [], { detached: true, stdio: 'ignore' });
     child.unref();
@@ -661,6 +721,15 @@ async function downloadAndInstallUpdate() {
     }
     return discordIpc.getStatus();
   });
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
+// Dock icon click on macOS brings the hidden window back
+app.on('activate', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
 });
 
 app.on('will-quit', () => {

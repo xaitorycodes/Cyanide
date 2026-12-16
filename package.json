@@ -14,7 +14,8 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "electron:dev": "npx --yes electron .",
     "build:win:prepare": "npm run build && node scripts/bundle-server.mjs",
-    "build:win": "npm run build:win:prepare && npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json --publish never"
+    "build:win": "npm run build:win:prepare && npx --yes electron-builder --win nsis portable --x64 --config electron-builder.json --publish never",
+    "build:mac": "npm run build:win:prepare && npx --yes electron-builder --mac --config electron-builder.json --publish never -c.directories.output=release-mac"
   },
   "dependencies": {
     "@google/genai": "^3.10.0",

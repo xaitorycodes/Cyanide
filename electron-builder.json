@@ -51,5 +51,26 @@
   },
   "portable": {
     "artifactName": "Cyanide-Portable-${version}-${arch}.${ext}"
+  },
+  "mac": {
+    "category": "public.app-category.music",
+    "icon": "public/cyanide-icon.png",
+    "artifactName": "Cyanide-${version}-mac-${arch}.${ext}",
+    "target": [
+      { "target": "dmg", "arch": ["arm64", "x64"] },
+      { "target": "zip", "arch": ["arm64", "x64"] }
+    ],
+    "identity": "-",
+    "hardenedRuntime": false,
+    "gatekeeperAssess": false,
+    "darkModeSupport": true,
+    "extendInfo": {
+      "NSMicrophoneUsageDescription": "Cyanide uses the microphone to identify songs playing around you.",
+      "LSApplicationCategoryType": "public.app-category.music"
+    }
+  },
+  "dmg": {
+    "title": "Cyanide ${version}",
+    "artifactName": "Cyanide-${version}-mac-${arch}.${ext}"
   }
 }

@@ -132,6 +132,7 @@ dist/
 dist-electron/
 release/
 release-win/
+release-mac/
 tsconfig.tsbuildinfo
 oauth-sessions.json
 .env

@@ -86,10 +86,15 @@ export const WindowsTitleBar: React.FC = () => {
   const account = connectedAccounts.spotify ?? connectedAccounts.google;
 
   const iconBtn = 'w-8 h-8 rounded-full flex items-center justify-center transition active:scale-90';
+  const isMac = window.yumaDesktop?.platform === 'mac';
 
   return (
     <>
-      <header className="win-drag relative z-30 h-14 shrink-0 pl-3 pr-1 flex items-center justify-between gap-3 select-none">
+      <header
+        className={`win-drag relative z-30 h-14 shrink-0 pr-1 flex items-center justify-between gap-3 select-none ${
+          isMac ? 'pl-[84px]' : 'pl-3'
+        }`}
+      >
         {/* Left: sidebar toggle + brand */}
         <div className="win-no-drag flex items-center gap-2.5 min-w-0 w-[260px]">
           <button
@@ -135,7 +140,7 @@ export const WindowsTitleBar: React.FC = () => {
               <span className="truncate">What do you want to play?</span>
             </span>
             <kbd className="font-mono-tech text-[10px] text-white/40 px-1.5 py-0.5 rounded border border-white/10 whitespace-nowrap shrink-0">
-              Ctrl K
+              {isMac ? '⌘ K' : 'Ctrl K'}
             </kbd>
           </button>
         </div>
@@ -206,9 +211,10 @@ export const WindowsTitleBar: React.FC = () => {
             )}
           </button>
 
+          {/* Window controls (macOS uses native traffic lights instead) */}
+          {!isMac && (
+          <>
           <div className="w-px h-5 bg-white/10 mx-1.5 hidden sm:block" />
-
-          {/* Window controls */}
           <button
             type="button"
             onClick={handleMinimize}
@@ -236,6 +242,8 @@ export const WindowsTitleBar: React.FC = () => {
           >
             <X className="w-4 h-4" />
           </button>
+          </>
+          )}
         </div>
       </header>
 

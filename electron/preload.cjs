@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('yumaDesktop', {
-  platform: 'windows',
+  platform: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux',
   minimize: () => ipcRenderer.send('yuma:window-control', 'minimize'),
   toggleMaximize: () => ipcRenderer.send('yuma:window-control', 'maximize'),
   close: () => ipcRenderer.send('yuma:window-control', 'close'),
