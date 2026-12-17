@@ -21,15 +21,21 @@ interface CatalogNavValue {
   /** Title of the open detail page, shown in the sticky header */
   title: string;
   setTitle: (title: string) => void;
+  /** Shared search query triggered from the top bar or quick search */
+  pendingSearchQuery: string;
+  pendingSearchSeq: number;
+  openSearch: (query: string) => void;
 }
 
 const CatalogNavContext = createContext<CatalogNavValue | null>(null);
 
 /** Tiny in-app router for album / artist / playlist detail pages, layered over the active tab. */
 export const CatalogNavProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { activeTab } = useYuma();
+  const { activeTab, setActiveTab } = useYuma();
   const [stack, setStack] = useState<CatalogRoute[]>([]);
   const [title, setTitle] = useState('');
+  const [pendingSearchQuery, setPendingSearchQuery] = useState('');
+  const [pendingSearchSeq, setPendingSearchSeq] = useState(0);
 
   const push = useCallback((route: CatalogRoute) => {
     if (!route.id) return;
@@ -47,6 +53,16 @@ export const CatalogNavProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const openProfile = useCallback((username: string) => push({ kind: 'profile', id: username.toLowerCase() }), [push]);
   const back = useCallback(() => setStack((prev) => prev.slice(0, -1)), []);
   const closeAll = useCallback(() => setStack([]), []);
+  const openSearch = useCallback(
+    (query: string) => {
+      const q = query.trim();
+      setStack([]);
+      setPendingSearchQuery(q);
+      setPendingSearchSeq((n) => n + 1);
+      setActiveTab('search');
+    },
+    [setActiveTab],
+  );
 
   // Switching sidebar tab closes any open detail page
   const lastTab = useRef(activeTab);
@@ -86,8 +102,24 @@ export const CatalogNavProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       closeAll,
       title,
       setTitle,
+      pendingSearchQuery,
+      pendingSearchSeq,
+      openSearch,
     }),
-    [stack, openAlbum, openArtist, openPlaylist, openLocalPlaylist, openProfile, back, closeAll, title],
+    [
+      stack,
+      openAlbum,
+      openArtist,
+      openPlaylist,
+      openLocalPlaylist,
+      openProfile,
+      back,
+      closeAll,
+      title,
+      pendingSearchQuery,
+      pendingSearchSeq,
+      openSearch,
+    ],
   );
 
   return <CatalogNavContext.Provider value={value}>{children}</CatalogNavContext.Provider>;

@@ -160,6 +160,15 @@ export async function updateNativeMediaSession(opts: {
   durationSec: number;
 }): Promise<void> {
   if (!isNativeApp()) return;
+  // Keep native Foreground Service + WakeLock + AudioFocus synced with playback state
+  try {
+    const bridge = (window as unknown as {
+      CyanideAndroid?: { setPlaybackState?: (playing: boolean, title: string, artist: string) => void };
+    }).CyanideAndroid;
+    bridge?.setPlaybackState?.(opts.playing, opts.title, opts.artist);
+  } catch {
+    // bridge unavailable
+  }
   try {
     const ms = await mediaSession();
     await ms.setMetadata({
@@ -181,6 +190,9 @@ export async function updateNativeMediaSession(opts: {
   }
 }
 
+let nativeAudioListenerInstalled = false;
+let nativeAudioHandlersRef: { play: () => void; pause: () => void } | null = null;
+
 export async function setNativeMediaHandlers(handlers: {
   play: () => void;
   pause: () => void;
@@ -189,6 +201,15 @@ export async function setNativeMediaHandlers(handlers: {
   seek: (sec: number) => void;
 }): Promise<void> {
   if (!isNativeApp()) return;
+  nativeAudioHandlersRef = { play: handlers.play, pause: handlers.pause };
+  if (!nativeAudioListenerInstalled) {
+    nativeAudioListenerInstalled = true;
+    window.addEventListener('cyanide:native-audio', (evt) => {
+      const cmd = (evt as CustomEvent<string>).detail;
+      if (cmd === 'pause') nativeAudioHandlersRef?.pause();
+      else if (cmd === 'resume') nativeAudioHandlersRef?.play();
+    });
+  }
   try {
     const ms = await mediaSession();
     await ms.setActionHandler({ action: 'play' }, () => handlers.play());

@@ -57,7 +57,7 @@ export const NowPlayingSidePanel: React.FC<NowPlayingSidePanelProps> = ({ open, 
   const activeFriends = friends.filter((f) => f.nowPlaying);
 
   return (
-    <aside className="hidden xl:flex w-[320px] shrink-0 flex-col rounded-2xl bg-[#0c0c11]/90 border border-white/[0.08] overflow-hidden">
+    <aside className="hidden xl:flex w-[300px] shrink-0 flex-col bg-[#080a10]/90 border-l border-white/[0.06] overflow-hidden">
       <div className="h-12 px-4 flex items-center justify-between border-b border-white/[0.06] shrink-0">
         <span className="text-xs font-bold text-white/85 truncate">
           {currentTrack ? currentTrack.album || 'Now playing' : 'Activity'}

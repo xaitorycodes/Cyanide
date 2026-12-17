@@ -2,7 +2,7 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Cyanide</title>
     <meta
       name="description"
@@ -13,7 +13,7 @@
       property="og:description"
       content="Cyanide is a desktop music player for YouTube Music, Spotify and local files, with synced lyrics and an equalizer."
     />
-    <meta name="theme-color" content="#07070b" />
+    <meta name="theme-color" content="#06070a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -27,8 +27,12 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#07070b] text-zinc-100 antialiased selection:bg-cyan-400/30">
-    <div id="root"></div>
+  <body class="bg-[#06070a] text-zinc-100 antialiased selection:bg-cyan-400/30">
+    <div id="root">
+      <div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#06070a;">
+        <img src="/cyanide-icon.png" alt="Cyanide" style="width:68px;height:68px;border-radius:18px;opacity:0.9;" />
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

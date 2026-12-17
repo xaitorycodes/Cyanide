@@ -39,7 +39,10 @@ type Json = Record<string, unknown>;
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const BROWSE_ID = /^[A-Za-z0-9_-]{2,80}$/;
 
-async function ytmPost(endpoint: 'search' | 'browse', body: Json): Promise<Json | null> {
+async function ytmPost(
+  endpoint: 'search' | 'browse' | 'music/get_search_suggestions',
+  body: Json,
+): Promise<Json | null> {
   const res = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
     method: 'POST',
     headers: {
@@ -236,18 +239,103 @@ export async function searchCatalog(query: string, kind: keyof typeof YTM_SEARCH
   return collectItems(data).filter((i) => i.kind === want).slice(0, limit);
 }
 
+export interface SearchSuggestionsResult {
+  queries: string[];
+  items: CatalogItem[];
+}
+
+/**
+ * YouTube Music live autocomplete & predictive suggestions.
+ * Returns both predictive text completions (handling partial titles, artist names,
+ * and typos) and direct rich entity hits (artists, songs, albums, playlists).
+ */
+export async function getSearchSuggestions(input: string): Promise<SearchSuggestionsResult> {
+  const q = input.trim();
+  if (!q) return { queries: [], items: [] };
+  const data = await ytmPost('music/get_search_suggestions', { input: q });
+  if (!data) return { queries: [], items: [] };
+
+  const queries: string[] = [];
+  const seenQ = new Set<string>();
+  const items: CatalogItem[] = [];
+  const seenItems = new Set<string>();
+
+  (function walk(n: unknown) {
+    if (!n || typeof n !== 'object') return;
+    const o = n as Json;
+    if (o.searchSuggestionRenderer && typeof o.searchSuggestionRenderer === 'object') {
+      const s = o.searchSuggestionRenderer as Json;
+      const suggestionText =
+        text(s.suggestion as Runs) ||
+        String(
+          ((s.navigationEndpoint as Json | undefined)?.searchEndpoint as { query?: string } | undefined)?.query ?? '',
+        ).trim();
+      const key = suggestionText.toLowerCase();
+      if (suggestionText && !seenQ.has(key)) {
+        seenQ.add(key);
+        queries.push(suggestionText);
+      }
+      return;
+    }
+    if (o.musicResponsiveListItemRenderer && typeof o.musicResponsiveListItemRenderer === 'object') {
+      const parsed = parseListItem(o.musicResponsiveListItemRenderer as Json);
+      if (parsed) {
+        const key = `${parsed.kind}:${parsed.id}`;
+        if (!seenItems.has(key)) {
+          seenItems.add(key);
+          items.push(parsed);
+        }
+      }
+      return;
+    }
+    for (const v of Object.values(o)) walk(v);
+  })(data);
+
+  return { queries: queries.slice(0, 8), items: items.slice(0, 6) };
+}
+
 export async function searchEverything(query: string) {
-  const [songs, albums, artists, playlists] = await Promise.all([
+  const [songs, albums, artists, playlists, suggestions] = await Promise.all([
     searchCatalog(query, 'songs', 20).catch(() => []),
     searchCatalog(query, 'albums', 12).catch(() => []),
     searchCatalog(query, 'artists', 12).catch(() => []),
     searchCatalog(query, 'playlists', 12).catch(() => []),
+    getSearchSuggestions(query).catch(() => ({ queries: [], items: [] })),
   ]);
-  // Top result: an artist whose name matches the query, otherwise the first song
+
   const q = query.trim().toLowerCase();
-  const artistHit = artists.find((a) => a.title.toLowerCase() === q);
-  const top = artistHit ?? songs[0] ?? albums[0] ?? artists[0] ?? playlists[0] ?? null;
-  return { top, songs, albums, artists, playlists };
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+  const nq = norm(q);
+
+  // Intelligent Best Match prioritization:
+  // 1) Exact or near-exact artist match -> Artist
+  // 2) Exact song title match -> Song
+  // 3) Exact album match -> Album
+  // 4) Strong artist prefix match (e.g. searching an artist's name) -> Artist
+  // 5) Direct top entity from YTM suggestions -> Top entity
+  // 6) Otherwise top song
+  const exactArtist = artists.find((a) => norm(a.title) === nq);
+  const exactSong = songs.find((s) => norm(s.title) === nq);
+  const exactAlbum = albums.find((a) => norm(a.title) === nq);
+  const strongArtist =
+    artists[0] && nq.length >= 3 && (norm(artists[0].title).startsWith(nq) || nq.startsWith(norm(artists[0].title)))
+      ? artists[0]
+      : null;
+  const top =
+    exactArtist ??
+    exactSong ??
+    exactAlbum ??
+    strongArtist ??
+    suggestions.items[0] ??
+    songs[0] ??
+    albums[0] ??
+    artists[0] ??
+    playlists[0] ??
+    null;
+
+  const relatedQueries = suggestions.queries.filter((s) => s.toLowerCase() !== q).slice(0, 6);
+
+  return { top, songs, albums, artists, playlists, relatedQueries };
 }
 
 /** Finds the first object with a `title` and thumbnail inside a *HeaderRenderer. */

@@ -209,40 +209,40 @@ export const HomeScreen: React.FC = () => {
   const hasAccount = Boolean(connectedAccounts.google || connectedAccounts.spotify);
 
   return (
-    <div className="relative space-y-10">
-      {/* Hero gradient that fades into the page (tints to the hovered quick pick) */}
+    <div className="relative space-y-8 sm:space-y-10">
+      {/* Contained atmospheric top glow (tints softly to hovered quick pick) */}
       <div
-        className="pointer-events-none absolute -top-8 -inset-x-[50vw] h-[420px] -z-10 transition-[background] duration-700"
+        className="pointer-events-none absolute -top-6 -inset-x-6 h-[280px] -z-10 transition-[background] duration-700 opacity-55"
         style={{
-          background: `linear-gradient(180deg, ${heroColor}66 0%, ${activeSecondaryColor}22 45%, transparent 100%)`,
+          background: `radial-gradient(ellipse 75% 85% at 20% 0%, ${heroColor}55 0%, ${activeSecondaryColor}18 45%, transparent 75%)`,
         }}
       />
 
-      <header className="space-y-5 pt-6">
-        <div className="flex flex-wrap items-end justify-between gap-5">
-          <div className="animate-fade-up">
-            <h1 className="font-display text-5xl sm:text-6xl font-extrabold tracking-tight text-white">
+      <header className="space-y-4 pt-1">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="animate-fade-up min-w-0">
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
               {greeting}
             </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 animate-fade-up" style={{ animationDelay: '80ms' }}>
+          <div className="flex flex-wrap items-center gap-2 animate-fade-up" style={{ animationDelay: '60ms' }}>
             <button
               type="button"
               onClick={handleShufflePlay}
               disabled={popularRankedTracks.length === 0 && quickPicks.length === 0}
-              className="btn-primary"
+              className="btn-primary h-9 sm:h-10 px-4 text-xs sm:text-sm"
             >
-              <Shuffle className="w-4 h-4" />
-              Shuffle play
+              <Shuffle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              Shuffle
             </button>
-            <button type="button" onClick={() => setRecapOpen(true)} className="btn-ghost">
-              <Sparkles className="w-4 h-4" />
+            <button type="button" onClick={() => setRecapOpen(true)} className="btn-ghost h-9 sm:h-10 px-3.5 text-xs sm:text-sm">
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               Recap
             </button>
             {!hasAccount && (
-              <button type="button" onClick={() => setSetupWizardOpen(true)} className="btn-ghost">
-                <UserPlus className="w-4 h-4" />
-                Connect accounts
+              <button type="button" onClick={() => setSetupWizardOpen(true)} className="btn-ghost h-9 sm:h-10 px-3.5 text-xs sm:text-sm">
+                <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                Connect
               </button>
             )}
           </div>
@@ -281,7 +281,7 @@ export const HomeScreen: React.FC = () => {
       {trendingLoading && quickPicks.length === 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
           {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-16 rounded-lg bg-white/[0.06] animate-pulse" style={{ animationDelay: `${i * 90}ms` }} />
+            <div key={i} className="h-16 rounded-xl cy-skeleton" style={{ animationDelay: `${i * 80}ms` }} />
           ))}
           <p className="sr-only">
             <Loader2 className="w-4 h-4" /> Loading
@@ -410,25 +410,42 @@ export const HomeScreen: React.FC = () => {
         </section>
       )}
 
-      {/* Shortcut tiles */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4 stagger">
+      {/* Studio & Social shortcuts (refined obsidian cards) */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 stagger">
         {[
-          { tab: 'audiolab' as const, title: 'Audio Lab', text: 'EQ, effects and crossfade', icon: Sliders, from: '#0ea5e9', to: '#6366f1' },
-          { tab: 'together' as const, title: 'Listen Together', text: 'Share a room with friends', icon: Radio, from: '#10b981', to: '#0ea5e9' },
-          { tab: 'recognize' as const, title: 'Identify', text: "Find out what's playing", icon: Mic, from: '#d946ef', to: '#f97316' },
+          { tab: 'audiolab' as const, title: 'Audio Lab', text: 'EQ, spatial effects & crossfade', icon: Sliders, accent: '#38e8ff' },
+          { tab: 'together' as const, title: 'Listen Together', text: 'Sync playback with friends', icon: Radio, accent: '#34d399' },
+          { tab: 'recognize' as const, title: 'Identify', text: "Find what's playing nearby", icon: Mic, accent: '#a78bfa' },
         ].map((tile, idx) => {
           const Icon = tile.icon;
           return (
             <button
               key={tile.tab}
               type="button"
-              style={{ ...stagger(idx), background: `linear-gradient(135deg, ${tile.from}, ${tile.to})` }}
+              style={{
+                ...stagger(idx),
+                background: `linear-gradient(145deg, ${tile.accent}1a 0%, rgba(16, 19, 29, 0.9) 70%)`,
+                borderColor: `${tile.accent}2c`,
+              }}
               onClick={() => setActiveTab(tile.tab)}
-              className="group card-lift relative h-32 rounded-2xl p-5 text-left overflow-hidden"
+              className="group card-lift relative h-24 sm:h-28 rounded-2xl p-4 sm:p-5 text-left overflow-hidden border transition-all"
             >
-              <h3 className="font-display text-2xl font-extrabold text-white">{tile.title}</h3>
-              <p className="text-sm text-white/80 mt-1">{tile.text}</p>
-              <Icon className="absolute -right-3 -bottom-3 w-24 h-24 text-black/20 rotate-[18deg] transition-transform duration-500 group-hover:rotate-[8deg] group-hover:scale-110" />
+              <div className="relative z-10 flex flex-col justify-between h-full">
+                <span
+                  className="w-8 h-8 rounded-lg flex items-center justify-center bg-white/[0.07]"
+                  style={{ color: tile.accent }}
+                >
+                  <Icon className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="font-display text-base sm:text-lg font-bold text-white leading-tight">{tile.title}</h3>
+                  <p className="text-xs text-white/55 mt-0.5 truncate">{tile.text}</p>
+                </div>
+              </div>
+              <Icon
+                className="absolute -right-2 -bottom-2 w-20 h-20 opacity-[0.08] rotate-[14deg] transition-transform duration-500 group-hover:rotate-[6deg] group-hover:scale-110"
+                style={{ color: tile.accent }}
+              />
             </button>
           );
         })}

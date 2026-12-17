@@ -3,6 +3,7 @@ import {
   AudioLines,
   BarChart3,
   Compass,
+  CornerDownLeft,
   Home,
   Library,
   Loader2,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
+import { useCatalogNav } from '../context/CatalogNavContext';
 import { SOUND_PROFILES } from '../data/catalog';
 import type { NavTab, Track } from '../types/music';
 import { livePayloadToTrack, type LiveTrackPayload } from '../utils/liveTrack';
@@ -41,7 +43,9 @@ export const QuickSearchModal: React.FC = () => {
     playTrackWithRadio,
     setActiveTab,
     applySoundProfile,
+    addSearchQuery,
   } = useYuma();
+  const { openSearch } = useCatalogNav();
 
   const [query, setQuery] = useState('');
   const [liveResults, setLiveResults] = useState<Track[]>([]);
@@ -141,9 +145,33 @@ export const QuickSearchModal: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Songs, artists, or pages"
-            className="flex-1 bg-transparent text-lg font-semibold text-white placeholder:text-white/35 placeholder:font-medium focus:outline-none"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim()) {
+                e.preventDefault();
+                const qTrim = query.trim();
+                addSearchQuery(qTrim);
+                setQuickSearchOpen(false);
+                openSearch(qTrim);
+              }
+            }}
+            placeholder="Songs, artists, albums, or press Enter for full overview…"
+            className="flex-1 bg-transparent text-base sm:text-lg font-semibold text-white placeholder:text-white/35 placeholder:font-medium focus:outline-none"
           />
+          {query.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                const qTrim = query.trim();
+                addSearchQuery(qTrim);
+                setQuickSearchOpen(false);
+                openSearch(qTrim);
+              }}
+              className="hidden sm:inline-flex h-7 px-2.5 items-center gap-1 rounded-full bg-cyan-400/15 hover:bg-cyan-400/25 text-[11px] font-semibold text-cyan-200 transition shrink-0"
+            >
+              <CornerDownLeft className="w-3 h-3" />
+              Overview
+            </button>
+          )}
           <kbd className="hidden sm:inline-flex h-6 px-2 items-center rounded-md bg-white/10 text-[10px] font-mono-tech text-white/50">
             Esc
           </kbd>

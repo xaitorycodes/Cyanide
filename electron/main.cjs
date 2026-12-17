@@ -131,16 +131,22 @@ async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
-    minWidth: 960,
-    minHeight: 640,
-    backgroundColor: '#050a12',
+    minWidth: 920,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#06070a',
     icon: winIcon,
     ...platformWindowOptions,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
 
   // macOS convention: the red button hides the window (music keeps playing); Cmd+Q quits

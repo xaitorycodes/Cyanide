@@ -29,6 +29,12 @@ export interface CatalogSearchAll {
   albums: CatalogItem[];
   artists: CatalogItem[];
   playlists: CatalogItem[];
+  relatedQueries?: string[];
+}
+
+export interface CatalogSuggestions {
+  queries: string[];
+  items: CatalogItem[];
 }
 
 export interface CatalogAlbum {
@@ -98,6 +104,7 @@ export async function fetchCatalog<T>(path: string, signal?: AbortSignal): Promi
 }
 
 export const catalogPaths = {
+  suggest: (q: string) => `/api/catalog/suggest?q=${encodeURIComponent(q)}`,
   searchAll: (q: string) => `/api/catalog/search?q=${encodeURIComponent(q)}&type=all`,
   searchType: (q: string, type: 'songs' | 'albums' | 'artists' | 'playlists') =>
     `/api/catalog/search?q=${encodeURIComponent(q)}&type=${type}`,

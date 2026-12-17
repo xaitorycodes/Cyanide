@@ -22,7 +22,7 @@ import {
   saveProviderSession,
 } from './server/oauthHelpers.ts';
 import { pickBestMatch } from './server/trackMatcher.ts';
-import { getAlbum, getArtist, getPlaylist, searchCatalog, searchEverything } from './server/ytmCatalog.ts';
+import { getAlbum, getArtist, getPlaylist, getSearchSuggestions, searchCatalog, searchEverything } from './server/ytmCatalog.ts';
 import { fetchExactSyncedLyrics } from './server/lyricsProviders.ts';
 import { describeSpotifyError, describeYouTubeError, getFreshAccessToken } from './server/providerApi.ts';
 
@@ -1251,6 +1251,19 @@ async function startServer() {
     }
     return data;
   }
+
+  app.get('/api/catalog/suggest', async (req: Request, res: Response) => {
+    const q = sanitizeShortText(req.query.q, 140);
+    if (!q) {
+      res.json({ queries: [], items: [] });
+      return;
+    }
+    try {
+      res.json(await cached(`suggest:${q.toLowerCase()}`, () => getSearchSuggestions(q)));
+    } catch {
+      res.json({ queries: [], items: [] });
+    }
+  });
 
   app.get('/api/catalog/search', async (req: Request, res: Response) => {
     const q = sanitizeShortText(req.query.q, 140);

@@ -404,6 +404,35 @@ export const YouTubeAudioDeck: React.FC = () => {
     return () => window.clearInterval(id);
   }, [videoId, isPlaying, syncExternalPosition]);
 
+  // Keep YouTube iframe playing when app is backgrounded or screen locks on mobile/desktop
+  useEffect(() => {
+    const resumeIfShouldPlay = () => {
+      const p = playerRef.current;
+      const YT = window.YT;
+      if (!p || !readyRef.current || !YT || !isPlayingRef.current) return;
+      try {
+        const st = p.getPlayerState();
+        if (st === YT.PlayerState.PAUSED || st === YT.PlayerState.CUED) {
+          p.playVideo();
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    const onVisibility = () => {
+      if (!isPlayingRef.current) return;
+      // Re-assert playback shortly after backgrounding in case WebView paused the video element
+      window.setTimeout(resumeIfShouldPlay, 180);
+      window.setTimeout(resumeIfShouldPlay, 650);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onVisibility);
+    };
+  }, []);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {

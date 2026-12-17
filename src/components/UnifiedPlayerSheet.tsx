@@ -318,7 +318,7 @@ export const UnifiedPlayerSheet: React.FC = () => {
 
   return (
     <div
-      className={`fixed inset-0 z-40 flex flex-col bg-[#07070b] text-white overflow-hidden cyanide-sheet-transition ${
+      className={`fixed inset-0 z-50 flex flex-col bg-[#06070a] text-white overflow-hidden cy-safe-top cy-safe-bottom cyanide-sheet-transition ${
         visible
           ? 'translate-y-0 opacity-100 scale-100 pointer-events-auto'
           : 'translate-y-full opacity-0 scale-[0.985] pointer-events-none'
@@ -476,14 +476,14 @@ export const UnifiedPlayerSheet: React.FC = () => {
 
               {/* Controls */}
               <div className={`w-full mx-auto lg:mx-0 space-y-5 ${lyricsPanelOpen ? 'max-w-md' : 'max-w-xl space-y-6'}`}>
-              <div className="flex items-end justify-between gap-4">
+              <div className="flex items-end justify-between gap-3">
                 <div className="min-w-0">
-                  <h2 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white truncate">
+                  <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white truncate">
                     {currentTrack.title}
                   </h2>
-                  <p className="text-lg sm:text-xl font-semibold text-white/65 mt-1 truncate">
+                  <p className="text-sm sm:text-base lg:text-lg font-semibold text-white/65 mt-0.5 truncate">
                     {currentTrack.artist}
-                    <span className="text-white/35 font-medium"> · {currentTrack.album}</span>
+                    {currentTrack.album && <span className="text-white/35 font-medium"> · {currentTrack.album}</span>}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -583,8 +583,8 @@ export const UnifiedPlayerSheet: React.FC = () => {
               </p>
 
               {/* Volume & tools */}
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <div className="flex items-center gap-2 liquid-glass-subtle rounded-full px-3.5 h-9">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="hidden md:flex items-center gap-2 liquid-glass-subtle rounded-full px-3.5 h-9">
                   <button type="button" onClick={toggleMute} className="text-white/65 hover:text-white">
                     {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                   </button>

@@ -6,6 +6,7 @@ import {
   Heart,
   Home,
   Library,
+  Menu,
   Mic,
   Play,
   Plus,
@@ -35,6 +36,7 @@ import { ArtworkTile } from './components/ArtworkTile';
 import { CatalogArt } from './components/CatalogViews';
 import { NowPlayingSidePanel } from './components/NowPlayingSidePanel';
 import { UpdateBanner } from './components/UpdateBanner';
+import { StartupSplash } from './components/StartupSplash';
 import { HomeScreen } from './screens/HomeScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
@@ -58,16 +60,31 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'library', label: 'Library', icon: Library },
 ];
 
-const SECONDARY_NAV: NavItem[] = [
-  { id: 'profile', label: 'Profile', icon: User },
+const STUDIO_NAV: NavItem[] = [
   { id: 'audiolab', label: 'Audio Lab', icon: Sliders },
   { id: 'together', label: 'Listen Together', icon: Radio },
   { id: 'recognize', label: 'Identify', icon: Mic },
+  { id: 'profile', label: 'Profile', icon: User },
   { id: 'stats', label: 'Stats', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
-const ALL_NAV = [...PRIMARY_NAV, ...SECONDARY_NAV];
+const ALL_NAV = [...PRIMARY_NAV, ...STUDIO_NAV];
+
+const MOBILE_PRIMARY_TABS: NavItem[] = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'search', label: 'Search', icon: Search },
+  { id: 'library', label: 'Library', icon: Library },
+  { id: 'audiolab', label: 'Audio', icon: Sliders },
+];
+
+const MOBILE_MORE_TABS: NavItem[] = [
+  { id: 'profile', label: 'Profile', icon: User },
+  { id: 'together', label: 'Listen Together', icon: Radio },
+  { id: 'recognize', label: 'Identify Song', icon: Mic },
+  { id: 'stats', label: 'Listening Stats', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
 
 const AmbientBackdrop: React.FC = () => {
   const { appearance, activeAccentColor, activeSecondaryColor, currentTrack } = useYuma();
@@ -82,19 +99,18 @@ const AmbientBackdrop: React.FC = () => {
           src={art}
           alt=""
           referrerPolicy="no-referrer"
-          className="animate-ambient-in absolute inset-0 w-full h-full object-cover opacity-[0.28] blur-[110px] saturate-[1.8]"
+          className="animate-ambient-in absolute inset-0 w-full h-full object-cover opacity-[0.16] blur-[120px] saturate-[1.5]"
         />
       )}
       <div
-        className="animate-liquid-a absolute -top-[20vh] -left-[10vw] w-[60vw] h-[60vw] max-w-[820px] max-h-[820px] rounded-full blur-[140px] opacity-[0.22] transition-colors duration-[1500ms]"
+        className="animate-liquid-a absolute -top-[22vh] -left-[12vw] w-[52vw] h-[52vw] max-w-[720px] max-h-[720px] rounded-full blur-[150px] opacity-[0.14] transition-colors duration-[1500ms]"
         style={{ backgroundColor: activeAccentColor }}
       />
       <div
-        className="animate-liquid-b absolute -bottom-[25vh] -right-[10vw] w-[55vw] h-[55vw] max-w-[760px] max-h-[760px] rounded-full blur-[150px] opacity-[0.18] transition-colors duration-[1500ms]"
+        className="animate-liquid-b absolute -bottom-[26vh] -right-[12vw] w-[48vw] h-[48vw] max-w-[680px] max-h-[680px] rounded-full blur-[150px] opacity-[0.12] transition-colors duration-[1500ms]"
         style={{ backgroundColor: activeSecondaryColor }}
       />
-      <div className="animate-liquid-c absolute top-[30vh] left-[35vw] w-[40vw] h-[40vw] max-w-[560px] max-h-[560px] rounded-full blur-[160px] opacity-[0.1] bg-violet-500" />
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,transparent_0%,rgba(7,7,11,0.55)_70%,rgba(7,7,11,0.85)_100%)]" />
+      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,transparent_0%,rgba(6,7,10,0.62)_65%,rgba(6,7,10,0.92)_100%)]" />
     </div>
   );
 };
@@ -143,11 +159,11 @@ const Sidebar: React.FC = () => {
           setActiveTab(item.id);
         }}
         title={collapsed ? item.label : undefined}
-        className={`nav-item w-full h-10 rounded-lg flex items-center gap-4 text-[14px] font-semibold whitespace-nowrap ${
+        className={`nav-item w-full h-9 rounded-lg flex items-center gap-3 text-[13.5px] font-medium whitespace-nowrap ${
           collapsed ? 'justify-center px-0' : 'px-3'
-        } ${active ? 'is-active text-white bg-white/[0.07]' : 'text-white/55 hover:text-white'}`}
+        } ${active ? 'is-active text-white bg-white/[0.08] font-semibold' : 'text-white/55 hover:text-white hover:bg-white/[0.04]'}`}
       >
-        <Icon className={`w-[20px] h-[20px] shrink-0 transition-transform duration-300 ${active ? 'scale-110' : ''}`} />
+        <Icon className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 ${active ? 'text-cyan-300' : ''}`} />
         {!collapsed && <span className="truncate">{item.label}</span>}
       </button>
     );
@@ -155,23 +171,37 @@ const Sidebar: React.FC = () => {
 
   return (
     <aside
-      className={`hidden md:flex shrink-0 flex-col gap-2 transition-[width] duration-300 ease-out ${
-        collapsed ? 'w-[76px]' : 'w-[280px]'
+      className={`hidden md:flex shrink-0 flex-col bg-[#080a10]/90 border-r border-white/[0.06] transition-[width] duration-300 ease-out overflow-hidden ${
+        collapsed ? 'w-[68px]' : 'w-[238px]'
       }`}
     >
-      <nav className="liquid-glass rounded-2xl p-2 space-y-0.5">{PRIMARY_NAV.map(renderNav)}</nav>
+      {/* Primary navigation */}
+      <div className="p-2.5 space-y-0.5">{PRIMARY_NAV.map(renderNav)}</div>
 
-      <div className="liquid-glass rounded-2xl flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div className={`flex items-center gap-2 pt-3 pb-2 ${collapsed ? 'justify-center px-2' : 'justify-between px-4'}`}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('library')}
-            className="flex items-center gap-3 text-white/60 hover:text-white transition font-semibold text-[14px]"
-            title="Your Library"
-          >
-            <Library className="w-5 h-5" />
-            {!collapsed && <span>Your Library</span>}
-          </button>
+      {/* Studio & Social navigation */}
+      <div className="px-2.5 pt-2 pb-2.5 border-t border-white/[0.05] space-y-0.5">
+        {!collapsed && (
+          <p className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-white/35">
+            Cyanide
+          </p>
+        )}
+        {STUDIO_NAV.map(renderNav)}
+      </div>
+
+      {/* Scrollable Library / Playlists section */}
+      <div className="flex-1 min-h-0 flex flex-col border-t border-white/[0.05] overflow-hidden">
+        <div
+          className={`flex items-center gap-2 pt-2.5 pb-1.5 shrink-0 ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          {!collapsed ? (
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-white/35">
+              Playlists
+            </span>
+          ) : (
+            <span className="w-5 h-px bg-white/10" />
+          )}
           {!collapsed && (
             <button
               type="button"
@@ -179,28 +209,29 @@ const Sidebar: React.FC = () => {
                 const pl = createPlaylist(`My Playlist #${playlists.length + 1}`, '', []);
                 showToast(`Created ${pl.name}`);
               }}
-              className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/60 hover:text-white transition active:scale-90"
+              className="w-6 h-6 rounded-md hover:bg-white/10 flex items-center justify-center text-white/50 hover:text-white transition active:scale-90"
               title="Create playlist"
               aria-label="Create playlist"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-2 pb-2 space-y-0.5">
+        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-2 pb-3 space-y-0.5">
+          {/* Liked Songs */}
           <div
             role="button"
             tabIndex={0}
             onClick={() => openLocalPlaylist('liked')}
             onKeyDown={(e) => e.key === 'Enter' && openLocalPlaylist('liked')}
             title={collapsed ? 'Liked Songs' : undefined}
-            className={`group w-full flex items-center gap-3 p-2 rounded-lg hover:bg-white/[0.06] transition cursor-pointer ${
+            className={`group w-full flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-white/[0.05] transition cursor-pointer ${
               collapsed ? 'justify-center' : ''
             }`}
           >
-            <div className="relative w-12 h-12 rounded-md shrink-0 bg-signature flex items-center justify-center shadow-lg">
-              <Heart className="w-5 h-5 text-white fill-white" />
+            <div className="relative w-9 h-9 rounded-md shrink-0 bg-signature flex items-center justify-center shadow">
+              <Heart className="w-4 h-4 text-black fill-black" />
               <button
                 type="button"
                 onClick={(e) => {
@@ -208,15 +239,15 @@ const Sidebar: React.FC = () => {
                   playIds(likedTrackIds);
                 }}
                 aria-label="Play Liked Songs"
-                className="absolute inset-0 rounded-md bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center"
+                className="absolute inset-0 rounded-md bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center"
               >
-                <Play className="w-5 h-5 text-white fill-white" />
+                <Play className="w-4 h-4 text-white fill-white" />
               </button>
             </div>
             {!collapsed && (
               <div className="min-w-0 text-left">
-                <p className="text-[14px] font-semibold text-white truncate">Liked Songs</p>
-                <p className="text-xs text-white/50 truncate">Playlist · {likedTrackIds.length} songs</p>
+                <p className="text-[13px] font-semibold text-white/90 truncate">Liked Songs</p>
+                <p className="text-[11px] text-white/40 truncate">{likedTrackIds.length} songs</p>
               </div>
             )}
           </div>
@@ -231,7 +262,7 @@ const Sidebar: React.FC = () => {
                 onClick={() => openLocalPlaylist(pl.id)}
                 onKeyDown={(e) => e.key === 'Enter' && openLocalPlaylist(pl.id)}
                 title={collapsed ? pl.name : undefined}
-                className={`group w-full flex items-center gap-3 p-2 rounded-lg hover:bg-white/[0.06] transition cursor-pointer ${
+                className={`group w-full flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-white/[0.05] transition cursor-pointer ${
                   collapsed ? 'justify-center' : ''
                 }`}
               >
@@ -242,7 +273,7 @@ const Sidebar: React.FC = () => {
                     secondaryColor={pl.secondaryColor}
                     styleVariant="prism"
                     title={pl.name}
-                    className="w-12 h-12"
+                    className="w-9 h-9"
                     roundedClass="rounded-md"
                   />
                   <button
@@ -252,18 +283,15 @@ const Sidebar: React.FC = () => {
                       playIds(pl.trackIds);
                     }}
                     aria-label={`Play ${pl.name}`}
-                    className="absolute inset-0 rounded-md bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center"
+                    className="absolute inset-0 rounded-md bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center"
                   >
-                    <Play className="w-5 h-5 text-white fill-white" />
+                    <Play className="w-4 h-4 text-white fill-white" />
                   </button>
                 </div>
                 {!collapsed && (
                   <div className="min-w-0 text-left">
-                    <p className="text-[14px] font-semibold text-white truncate">{pl.name}</p>
-                    <p className="text-xs text-white/50 truncate">
-                      {pl.source === 'spotify' ? 'Spotify' : pl.source === 'yt_music' ? 'YouTube Music' : 'Playlist'} ·{' '}
-                      {pl.trackIds.length} songs
-                    </p>
+                    <p className="text-[13px] font-medium text-white/85 truncate">{pl.name}</p>
+                    <p className="text-[11px] text-white/40 truncate">{pl.trackIds.length} songs</p>
                   </div>
                 )}
               </div>
@@ -276,36 +304,20 @@ const Sidebar: React.FC = () => {
               type="button"
               onClick={() => openArtist(artist.id)}
               title={collapsed ? artist.name : undefined}
-              className={`group w-full flex items-center gap-3 p-2 rounded-lg hover:bg-white/[0.06] transition ${
+              className={`group w-full flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-white/[0.05] transition ${
                 collapsed ? 'justify-center' : ''
               }`}
             >
-              <CatalogArt src={artist.artworkUrl} alt={artist.name} round className="w-12 h-12 shrink-0" />
+              <CatalogArt src={artist.artworkUrl} alt={artist.name} round className="w-9 h-9 shrink-0" />
               {!collapsed && (
                 <div className="min-w-0 text-left">
-                  <p className="text-[14px] font-semibold text-white truncate">{artist.name}</p>
-                  <p className="text-xs text-white/50 truncate">Artist</p>
+                  <p className="text-[13px] font-medium text-white/85 truncate">{artist.name}</p>
+                  <p className="text-[11px] text-white/40 truncate">Artist</p>
                 </div>
               )}
             </button>
           ))}
-
-          {!collapsed && playlists.length === 0 && followedArtists.length === 0 && (
-            <div className="m-2 p-4 rounded-xl bg-white/[0.05] space-y-2">
-              <p className="text-sm font-bold text-white">Create your first playlist</p>
-              <p className="text-xs text-white/55">It's easy, we'll help you.</p>
-              <button
-                type="button"
-                onClick={() => setActiveTab('library')}
-                className="mt-1 h-8 px-4 rounded-full bg-white text-black text-xs font-bold hover:scale-105 transition"
-              >
-                Open Library
-              </button>
-            </div>
-          )}
         </div>
-
-        <nav className="border-t border-white/[0.06] p-2 space-y-0.5">{SECONDARY_NAV.map(renderNav)}</nav>
       </div>
     </aside>
   );
@@ -317,11 +329,12 @@ const YumaDesktopShell: React.FC = () => {
   const { listenAlongTarget, stopListenAlong } = useSocial();
   const mainRef = useRef<HTMLElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidePanelOpen, setSidePanelOpen] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem('cyanide_side_panel_v1') !== '0';
+      return window.localStorage.getItem('cyanide_side_panel_v1') === '1';
     } catch {
-      return true;
+      return false;
     }
   });
 
@@ -347,57 +360,62 @@ const YumaDesktopShell: React.FC = () => {
   }
 
   const activeLabel = catalogRoute ? catalogTitle : (ALL_NAV.find((n) => n.id === activeTab)?.label ?? '');
+  const isMoreTabActive = MOBILE_MORE_TABS.some((t) => t.id === activeTab);
 
   return (
     <div
-      className={`h-screen flex flex-col overflow-hidden text-white relative ${
-        appearance.pureBlack ? 'bg-black' : 'bg-[#07070b]'
+      className={`cy-app-shell flex flex-col overflow-hidden text-white relative ${
+        appearance.pureBlack ? 'bg-black' : 'bg-[#06070a]'
       }`}
     >
       <AmbientBackdrop />
 
       <WindowsTitleBar />
 
-      <div className="relative z-10 flex-1 flex min-h-0 gap-2 px-2 pb-2">
+      <div className="relative z-10 flex-1 flex min-h-0 min-w-0">
         <Sidebar />
 
         <main
           ref={mainRef}
           onScroll={(e) => {
-            const next = e.currentTarget.scrollTop > 40;
+            const next = e.currentTarget.scrollTop > 36;
             if (next !== scrolled) setScrolled(next);
           }}
-          className="relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden rounded-2xl bg-[#0c0c11]/70 border border-white/[0.06] backdrop-blur-xl"
+          className="relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-[#0a0c12]/65"
         >
-          {/* Sticky header that solidifies on scroll */}
-          <div
-            className={`sticky top-0 z-20 h-14 -mb-14 px-6 flex items-center gap-3 transition-[background-color,backdrop-filter,box-shadow] duration-300 ${
-              scrolled ? 'bg-[#0c0c11]/85 backdrop-blur-xl shadow-[0_8px_24px_-12px_rgba(0,0,0,0.8)]' : 'bg-transparent'
-            }`}
-          >
-            {catalogRoute && (
-              <button
-                type="button"
-                onClick={catalogBack}
-                className="w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 border border-white/15 flex items-center justify-center text-white transition active:scale-90 shrink-0"
-                aria-label="Go back"
-                title="Back"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-            )}
-            <span
-              className={`font-display text-lg font-extrabold tracking-tight truncate transition-all duration-300 ${
-                scrolled ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+          {/* Sticky back/title bar when viewing a detail route or scrolled */}
+          {(catalogRoute || scrolled) && (
+            <div
+              className={`sticky top-0 z-20 h-12 -mb-12 px-4 sm:px-6 lg:px-8 flex items-center gap-2.5 transition-all duration-200 ${
+                scrolled
+                  ? 'bg-[#0a0c12]/88 backdrop-blur-xl border-b border-white/[0.06]'
+                  : 'bg-transparent'
               }`}
             >
-              {activeLabel}
-            </span>
-          </div>
+              {catalogRoute && (
+                <button
+                  type="button"
+                  onClick={catalogBack}
+                  className="w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 border border-white/15 flex items-center justify-center text-white transition active:scale-90 shrink-0"
+                  aria-label="Go back"
+                  title="Back"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+              <span
+                className={`font-display text-sm sm:text-base font-bold tracking-tight truncate transition-all duration-200 ${
+                  scrolled ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1'
+                }`}
+              >
+                {activeLabel}
+              </span>
+            </div>
+          )}
 
           <div
             key={catalogRoute ? `${catalogRoute.kind}-${catalogRoute.id}` : activeTab}
-            className="relative max-w-[1500px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-16 animate-view-enter"
+            className="relative max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-9 pt-5 sm:pt-6 pb-10 sm:pb-14 animate-view-enter"
           >
             {catalogRoute ? (
               <CatalogDetailScreen route={catalogRoute} />
@@ -422,7 +440,7 @@ const YumaDesktopShell: React.FC = () => {
 
       {/* Active Listen Along bar */}
       {listenAlongTarget && (
-        <div className="relative z-30 mx-2 mb-1.5 px-4 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-xs text-emerald-100 flex items-center justify-between gap-3">
+        <div className="relative z-30 mx-3 mb-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-xs text-emerald-100 flex items-center justify-between gap-3">
           <span className="flex items-center gap-2 truncate">
             <Headphones className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
             <span className="truncate">
@@ -442,29 +460,83 @@ const YumaDesktopShell: React.FC = () => {
 
       <MiniPlayerBar sidePanelOpen={sidePanelOpen} onToggleSidePanel={toggleSidePanel} />
 
-      {/* Mobile tab bar */}
-      <nav className="md:hidden relative z-30 h-14 shrink-0 px-2 bg-[#07070b]/95 backdrop-blur-2xl border-t border-white/10 flex items-center justify-around">
-        {[...PRIMARY_NAV, SECONDARY_NAV[0], SECONDARY_NAV[4]].map((item) => {
+      {/* Native-quality Mobile Bottom Tab Bar (S26 FE safe-area aware) */}
+      <nav className="md:hidden relative z-30 shrink-0 bg-[#080a10]/96 backdrop-blur-2xl border-t border-white/[0.08] px-1 pt-1.5 cy-safe-bottom flex items-center justify-around">
+        {MOBILE_PRIMARY_TABS.map((item) => {
           const Icon = item.icon;
-          const active = activeTab === item.id;
+          const active = !mobileMenuOpen && activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => {
-          closeAll();
-          setActiveTab(item.id);
-        }}
-              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[10px] font-semibold transition active:scale-90 ${
-                active ? 'text-white' : 'text-white/45'
+                setMobileMenuOpen(false);
+                closeAll();
+                setActiveTab(item.id);
+              }}
+              className={`flex flex-col items-center justify-center gap-1 min-w-[58px] py-1 rounded-xl text-[10.5px] font-semibold transition active:scale-90 ${
+                active ? 'text-cyan-300' : 'text-white/50'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className={`w-[20px] h-[20px] transition-transform ${active ? 'scale-105' : ''}`} />
               <span>{item.label}</span>
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          className={`flex flex-col items-center justify-center gap-1 min-w-[58px] py-1 rounded-xl text-[10.5px] font-semibold transition active:scale-90 ${
+            mobileMenuOpen || isMoreTabActive ? 'text-cyan-300' : 'text-white/50'
+          }`}
+          aria-label="More pages"
+        >
+          <Menu className="w-[20px] h-[20px]" />
+          <span>More</span>
+        </button>
       </nav>
+
+      {/* Mobile "More" Drawer Sheet so every Cyanide screen is 1 tap away on Android */}
+      {mobileMenuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-end animate-backdrop-enter"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-full rounded-t-3xl bg-[#10131d] border-t border-white/[0.1] p-4 pb-6 cy-safe-bottom space-y-2 animate-panel-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-3" />
+            <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-white/40">
+              More in Cyanide
+            </p>
+            <div className="grid grid-cols-1 gap-1">
+              {MOBILE_MORE_TABS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      closeAll();
+                      setActiveTab(item.id);
+                    }}
+                    className={`w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-left text-sm font-semibold transition active:scale-[0.98] ${
+                      active ? 'bg-cyan-400/15 text-cyan-200' : 'text-white/85 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <UnifiedPlayerSheet />
       <SetupWizardModal />
@@ -477,7 +549,7 @@ const YumaDesktopShell: React.FC = () => {
       {toastMessage && (
         <div
           key={toastMessage}
-          className="animate-toast-enter fixed top-14 left-1/2 z-50 rounded-full px-5 py-2.5 text-[13px] font-semibold text-black bg-white shadow-2xl pointer-events-none"
+          className="animate-toast-enter fixed top-16 left-1/2 z-50 rounded-full px-4 py-2 text-[13px] font-semibold text-black bg-white shadow-2xl pointer-events-none max-w-[90vw] truncate"
         >
           {toastMessage}
         </div>
@@ -493,6 +565,7 @@ export function App() {
         <CatalogNavProvider>
           {/* Kept outside the shell so switching to the mini player never interrupts playback */}
           <YouTubeAudioDeck />
+          <StartupSplash />
           <YumaDesktopShell />
         </CatalogNavProvider>
       </SocialProvider>
