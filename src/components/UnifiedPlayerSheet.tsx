@@ -462,18 +462,18 @@ export const UnifiedPlayerSheet: React.FC = () => {
             <div
               className={
                 lyricsPanelOpen
-                  ? 'hidden lg:flex lg:w-[390px] xl:w-[430px] shrink-0 flex-col justify-center gap-6 overflow-y-auto no-scrollbar py-2'
+                  ? 'hidden lg:flex lg:w-[370px] xl:w-[410px] shrink-0 flex-col gap-4 overflow-y-auto no-scrollbar py-2'
                   : 'contents'
               }
             >
               {/* Artwork */}
-              <div className="flex flex-col items-center gap-4">
+              <div className={`flex flex-col items-center gap-3 ${lyricsPanelOpen ? 'mt-auto' : ''}`}>
                 <div className={`np-artwork ${isPlaying ? '' : 'is-paused'}`}>
                   <ArtworkTile
                     track={currentTrack}
                     className={
                       lyricsPanelOpen
-                        ? 'w-[min(64vw,15rem)] h-[min(64vw,15rem)] sm:w-[19rem] sm:h-[19rem] lg:w-[21rem] lg:h-[21rem] shadow-[0_32px_70px_-20px_rgba(0,0,0,0.85)] ring-1 ring-white/10 transition-all duration-500'
+                        ? 'w-[14.5rem] h-[14.5rem] xl:w-[17.5rem] xl:h-[17.5rem] shadow-[0_28px_60px_-18px_rgba(0,0,0,0.85)] ring-1 ring-white/10 transition-all duration-500'
                         : 'w-[min(78vw,22rem)] h-[min(78vw,22rem)] sm:w-[26rem] sm:h-[26rem] lg:w-[30rem] lg:h-[30rem] shadow-[0_40px_90px_-20px_rgba(0,0,0,0.85)] ring-1 ring-white/10 transition-all duration-500'
                     }
                     roundedClass="rounded-3xl"
@@ -482,10 +482,14 @@ export const UnifiedPlayerSheet: React.FC = () => {
               </div>
 
               {/* Controls */}
-              <div className={`w-full mx-auto lg:mx-0 space-y-5 ${lyricsPanelOpen ? 'max-w-md' : 'max-w-xl space-y-6'}`}>
+              <div className={`w-full mx-auto lg:mx-0 ${lyricsPanelOpen ? 'max-w-md space-y-3.5 mb-auto' : 'max-w-xl space-y-6'}`}>
               <div className="flex items-end justify-between gap-3">
                 <div className="min-w-0">
-                  <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white truncate">
+                  <h2
+                    className={`font-display font-extrabold tracking-tight text-white truncate ${
+                      lyricsPanelOpen ? 'text-2xl xl:text-3xl' : 'text-2xl sm:text-3xl lg:text-4xl'
+                    }`}
+                  >
                     {currentTrack.title}
                   </h2>
                   <p className="text-sm sm:text-base lg:text-lg font-semibold text-white/65 mt-0.5 truncate">
@@ -1026,7 +1030,9 @@ export const UnifiedPlayerSheet: React.FC = () => {
             <div className="flex items-center justify-between px-1 gap-3">
               <div className="flex items-baseline gap-2.5">
                 <h3 className="section-title">Up Next</h3>
-                <span className="text-xs text-white/50 font-medium">{queue.length} songs</span>
+                <span className="text-xs text-white/50 font-medium">
+                  {queue.length} {queue.length === 1 ? 'song' : 'songs'}
+                </span>
               </div>
               {queue.length > 1 && (
                 <button

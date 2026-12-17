@@ -248,7 +248,7 @@ export const IntelligentSearchBar: React.FC<IntelligentSearchBarProps> = ({
       {/* Live Autocomplete Popover */}
       {showPopover && (
         <div
-          className="animate-modal-enter absolute left-0 right-0 top-[calc(100%+8px)] z-50 rounded-2xl bg-[#10131d]/96 backdrop-blur-2xl border border-white/[0.11] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.92)] overflow-hidden"
+          className="animate-modal-enter absolute left-0 right-0 top-[calc(100%+8px)] z-50 rounded-2xl bg-[#0e111a] border border-white/[0.12] shadow-[0_28px_70px_-14px_rgba(0,0,0,0.96)] overflow-hidden"
           role="listbox"
         >
           <div className="max-h-[min(68vh,480px)] overflow-y-auto no-scrollbar py-2">

@@ -14,6 +14,7 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
 /**
@@ -26,6 +27,7 @@ import androidx.core.app.NotificationCompat;
  * and immediately pause playback right after pressing Play.
  */
 public class BackgroundAudioService extends Service {
+    private static final String TAG = "CyanideAudio";
     public static final String CHANNEL_ID = "cyanide_background_playback";
     public static final int NOTIFICATION_ID = 4201;
     public static final String ACTION_START = "xyz.f00lish.cyanide.ACTION_START";
@@ -60,11 +62,14 @@ public class BackgroundAudioService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
+            Log.d(TAG, "BackgroundAudioService stopping");
             releaseResources();
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }
+
+        Log.d(TAG, "BackgroundAudioService starting foreground mediaPlayback");
 
         String title = intent != null ? intent.getStringExtra(EXTRA_TITLE) : null;
         String artist = intent != null ? intent.getStringExtra(EXTRA_ARTIST) : null;

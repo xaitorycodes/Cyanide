@@ -1120,12 +1120,15 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const radioGenRef = useRef(0);
+
   const appendSimilarTo = useCallback(
     async (seed: Track) => {
       if (radioRequestedForRef.current.has(seed.id)) return;
       radioRequestedForRef.current.add(seed.id);
+      const gen = radioGenRef.current;
       const extra = await fetchSimilarTracks(seed, queueRef.current);
-      if (extra.length === 0) return;
+      if (extra.length === 0 || gen !== radioGenRef.current) return;
       registerLiveTracks(extra);
       setQueue((prev) => {
         const ids = new Set(prev.map((t) => t.id));
@@ -1508,9 +1511,11 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const clearQueue = useCallback(() => {
+    radioGenRef.current += 1;
     setQueue((prev) => {
       const cur = prev[currentIndexRef.current];
       if (!cur) return prev;
+      radioRequestedForRef.current.add(cur.id);
       setCurrentIndex(0);
       return [cur];
     });

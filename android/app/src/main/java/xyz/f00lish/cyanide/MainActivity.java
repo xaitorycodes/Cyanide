@@ -3,6 +3,7 @@ package xyz.f00lish.cyanide;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -13,6 +14,7 @@ import java.lang.ref.WeakReference;
 
 public class MainActivity extends BridgeActivity {
 
+    private static final String TAG = "CyanideAudio";
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
     private volatile boolean audioPlaying = false;
 
@@ -55,6 +57,7 @@ public class MainActivity extends BridgeActivity {
 
     private void keepWebViewAliveIfPlaying() {
         if (!audioPlaying) return;
+        Log.d(TAG, "Activity backgrounded while playing -> keeping WebView timers & visibility active");
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             webView.onResume();
@@ -80,6 +83,7 @@ public class MainActivity extends BridgeActivity {
     private class CyanideAndroidBridge {
         @JavascriptInterface
         public void setPlaybackState(boolean playing, String title, String artist) {
+            Log.d(TAG, "setPlaybackState playing=" + playing + " title=" + title);
             audioPlaying = playing;
             runOnUiThread(() -> {
                 Intent intent = new Intent(MainActivity.this, BackgroundAudioService.class);
