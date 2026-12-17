@@ -216,6 +216,7 @@ export interface DiscordPresencePayload {
   artist?: string;
   album?: string;
   artworkUrl?: string;
+  videoId?: string;
   positionSec?: number;
   durationSec?: number;
 }
@@ -239,6 +240,7 @@ export interface YumaDesktopBridge {
   setDiscordEnabled?: (enabled: boolean) => Promise<DiscordDesktopStatus>;
   connectDiscord?: () => Promise<DiscordDesktopStatus>;
   disconnectDiscord?: () => Promise<DiscordDesktopStatus>;
+  getDiscordDiagnostics?: () => Promise<Record<string, unknown> | null>;
   getSecureAuth?: () => Promise<string | null>;
   setSecureAuth?: (json: string) => Promise<{ ok: boolean; backend: string }>;
   clearSecureAuth?: () => Promise<boolean>;

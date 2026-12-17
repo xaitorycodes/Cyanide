@@ -22,6 +22,7 @@ import type {
 } from '../types/music';
 import { livePayloadToTrack, type LiveTrackPayload } from '../utils/liveTrack';
 import { parseLrc } from '../utils/lrcParser';
+import { computeNextTrackTransition, createCompletionGuard, type AdvanceReason } from '../utils/queuePlayback';
 
 const STORAGE_KEYS = {
   PLAYLISTS: 'yuma_win_playlists_v2',
@@ -215,7 +216,7 @@ interface YumaContextValue {
   shuffle: boolean;
   repeatMode: RepeatMode;
   sleepTimerEndsAt: number | null;
-  externalSeekRequest: { sec: number; seq: number } | null;
+  externalSeekRequest: { sec: number; seq: number; autoPlay?: boolean } | null;
   syncExternalPosition: (sec: number) => void;
   syncExternalDuration: (durSec: number) => void;
   syncExternalPlaying: (playing: boolean) => void;
@@ -228,7 +229,7 @@ interface YumaContextValue {
   stopPlayback: () => void;
   nextTrack: () => void;
   prevTrack: () => void;
-  seekTo: (sec: number) => void;
+  seekTo: (sec: number, opts?: { autoPlay?: boolean }) => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
@@ -312,7 +313,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [liveTrendingTracks, setLiveTrendingTracks] = useState<Track[]>([]);
   const [trendingLoading, setTrendingLoading] = useState<boolean>(true);
-  const [externalSeekRequest, setExternalSeekRequest] = useState<{ sec: number; seq: number } | null>(null);
+  const [externalSeekRequest, setExternalSeekRequest] = useState<{ sec: number; seq: number; autoPlay?: boolean } | null>(null);
   const [externalDeckPlaying, setExternalDeckPlaying] = useState<boolean>(false);
 
   const [playlists, setPlaylists] = useState<Playlist[]>(() => {
@@ -398,6 +399,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const positionSecRef = useRef(positionSec);
   const seekSeqRef = useRef(0);
   const hasLoadedEngineRef = useRef(false);
+  const playbackTokenRef = useRef(0);
+  const completionGuardRef = useRef(createCompletionGuard());
+  const queueClearedManuallyRef = useRef(false);
 
   const syncedQueue = useMemo(
     () =>
@@ -708,7 +712,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const bridge = window.yumaDesktop;
     if (!bridge?.updateDiscordPresence) return;
 
-    if (!appearance.discordRpcEnabled || !appearance.discordPresenceEnabled || !currentTrack) {
+    if (appearance.discordRpcEnabled === false || !appearance.discordPresenceEnabled || !currentTrack) {
       void bridge.updateDiscordPresence(null).catch(() => {});
       return;
     }
@@ -719,6 +723,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
         artist: currentTrack.artist,
         album: currentTrack.album,
         artworkUrl: currentTrack.artworkUrl,
+        videoId: currentTrack.youtubeVideoId,
         durationSec: currentTrack.durationSec,
         positionSec: positionSecRef.current,
         isPlaying,
@@ -727,7 +732,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [
     appearance.discordRpcEnabled,
     appearance.discordPresenceEnabled,
+    discordStatus?.connected,
     currentTrack?.id,
+    currentTrack?.youtubeVideoId,
     currentTrack?.title,
     currentTrack?.artist,
     currentTrack?.album,
@@ -929,14 +936,25 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const target = targetQueue[idx];
       if (!target) return;
       hasLoadedEngineRef.current = true;
+      playbackTokenRef.current += 1;
+      completionGuardRef.current.begin(playbackTokenRef.current);
       ytRetryCountRef.current.delete(target.id);
       failedYtIdsRef.current.delete(target.id);
+      queueRef.current = targetQueue;
+      currentIndexRef.current = idx;
       setQueue(targetQueue);
       setCurrentIndex(idx);
       setPositionSec(0);
       positionSecRef.current = 0;
       setExternalDeckPlaying(false);
       setIsPlaying(true);
+      console.debug('[CyanidePlayback] startTrackAt', {
+        index: idx,
+        queueLen: targetQueue.length,
+        trackId: target.id,
+        videoId: target.youtubeVideoId ?? null,
+        token: playbackTokenRef.current,
+      });
       audioEngine.applySettings(audioLab);
       audioEngine.loadAndPlay(target, triggerCrossmix, false);
       recordHistory(target);
@@ -956,7 +974,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const seekTo = useCallback(
-    (sec: number) => {
+    (sec: number, opts?: { autoPlay?: boolean }) => {
       const active = queueRef.current[currentIndexRef.current];
       const maxDur = active?.durationSec && active.durationSec > 0 ? active.durationSec : 3600;
       const clamped = Math.max(0, Math.min(maxDur, sec));
@@ -964,48 +982,158 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       positionSecRef.current = clamped;
       if (active?.youtubeVideoId) {
         seekSeqRef.current += 1;
-        setExternalSeekRequest({ sec: clamped, seq: seekSeqRef.current });
+        setExternalSeekRequest({ sec: clamped, seq: seekSeqRef.current, autoPlay: opts?.autoPlay });
       } else {
         audioEngine.seek(clamped);
+        if (opts?.autoPlay) {
+          audioEngine.play();
+        }
       }
     },
     [],
   );
 
-  const nextTrack = useCallback(() => {
-    const q = queueRef.current;
-    if (q.length === 0) return;
-    const cur = currentIndexRef.current;
+  const radioRequestedForRef = useRef<Set<string>>(new Set());
+  const radioGenRef = useRef(0);
 
-    if (repeatRef.current === 'one') {
-      seekTo(0);
-      setIsPlaying(true);
-      return;
+  const fetchSimilarTracks = useCallback(async (seed: Track, existing: Track[]): Promise<Track[]> => {
+    const params = new URLSearchParams({ limit: '30' });
+    if (seed.youtubeVideoId) params.set('videoId', seed.youtubeVideoId);
+    else {
+      params.set('title', seed.title);
+      params.set('artist', seed.artist);
+      params.set('durationSec', String(Math.round(seed.durationSec || 0)));
     }
+    try {
+      const res = await fetch(`/api/youtube/radio?${params.toString()}`);
+      if (!res.ok) return [];
+      const data = (await res.json()) as { items?: LiveTrackPayload[]; tracks?: LiveTrackPayload[] };
+      const rawItems = Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.tracks)
+          ? data.tracks
+          : [];
+      const norm = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/\s*[([].*?[)\]]/g, '')
+          .replace(/[^a-z0-9]/g, '');
+      // Skip anything already queued and any other version of a queued song title
+      const takenIds = new Set(existing.map((t) => t.youtubeVideoId || t.id));
+      const takenTitles = new Set(existing.map((t) => norm(t.title)));
+      const out: Track[] = [];
+      for (const item of rawItems) {
+        const key = norm(item.title);
+        if (!key || takenTitles.has(key) || takenIds.has(item.youtubeVideoId || item.id)) continue;
+        takenTitles.add(key);
+        takenIds.add(item.youtubeVideoId || item.id);
+        out.push(livePayloadToTrack(item));
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }, []);
 
-    let nextIdx = cur + 1;
-    if (shuffleRef.current && q.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * q.length);
-      } while (nextIdx === cur);
-    } else if (nextIdx >= q.length) {
-      if (repeatRef.current === 'all') {
-        nextIdx = 0;
-      } else {
+  const appendSimilarTo = useCallback(
+    async (seed: Track): Promise<Track[]> => {
+      if (radioRequestedForRef.current.has(seed.id)) return [];
+      radioRequestedForRef.current.add(seed.id);
+      const gen = radioGenRef.current;
+      const extra = await fetchSimilarTracks(seed, queueRef.current);
+      if (extra.length === 0) {
+        radioRequestedForRef.current.delete(seed.id);
+        return [];
+      }
+      if (gen !== radioGenRef.current) return [];
+      registerLiveTracks(extra);
+      const existingIds = new Set(queueRef.current.map((t) => t.id));
+      const toAppend = extra.filter((t) => !existingIds.has(t.id));
+      if (toAppend.length === 0) return [];
+      const updated = [...queueRef.current, ...toAppend];
+      queueRef.current = updated;
+      setQueue((prev) => {
+        const ids = new Set(prev.map((t) => t.id));
+        const next = [...prev, ...toAppend.filter((t) => !ids.has(t.id))];
+        queueRef.current = next;
+        return next;
+      });
+      return toAppend;
+    },
+    [fetchSimilarTracks, registerLiveTracks],
+  );
+
+  const advanceTrack = useCallback(
+    (reason: AdvanceReason) => {
+      const q = queueRef.current;
+      const cur = currentIndexRef.current;
+      const decision = computeNextTrackTransition({
+        queueLength: q.length,
+        currentIndex: cur,
+        repeatMode: repeatRef.current,
+        shuffle: shuffleRef.current,
+        reason,
+      });
+      console.debug('[CyanidePlayback] advanceTrack', {
+        reason,
+        cur,
+        queueLen: q.length,
+        repeat: repeatRef.current,
+        shuffle: shuffleRef.current,
+        decision,
+      });
+
+      if (decision.action === 'repeat_current') {
+        playbackTokenRef.current += 1;
+        completionGuardRef.current.begin(playbackTokenRef.current);
+        seekTo(0, { autoPlay: true });
+        setIsPlaying(true);
+        return;
+      }
+
+      if (decision.action === 'advance') {
+        startTrackAt(q, decision.nextIndex, true);
+        return;
+      }
+
+      if (decision.action === 'need_radio') {
+        const seed = q[cur];
+        if (reason === 'ended' && !queueClearedManuallyRef.current && seed) {
+          void (async () => {
+            const gen = radioGenRef.current;
+            const added = await appendSimilarTo(seed);
+            if (gen !== radioGenRef.current) return;
+            const latestQ = queueRef.current;
+            if (added.length > 0 && latestQ.length > cur + 1) {
+              startTrackAt(latestQ, cur + 1, true);
+            } else {
+              audioEngine.pause();
+              setIsPlaying(false);
+            }
+          })();
+          return;
+        }
         audioEngine.pause();
         setIsPlaying(false);
         return;
       }
-    }
-    startTrackAt(q, nextIdx, true);
-  }, [seekTo, startTrackAt]);
+
+      audioEngine.pause();
+      setIsPlaying(false);
+    },
+    [appendSimilarTo, seekTo, startTrackAt],
+  );
+
+  const nextTrack = useCallback(() => {
+    advanceTrack('manual');
+  }, [advanceTrack]);
 
   const prevTrack = useCallback(() => {
     const q = queueRef.current;
     if (q.length === 0) return;
     // Properly rewinds BOTH YouTube tracks AND local audio tracks back to 0:00
     if (positionSecRef.current > 3) {
-      seekTo(0);
+      seekTo(0, { autoPlay: true });
       if (!isPlaying) {
         setIsPlaying(true);
       }
@@ -1015,57 +1143,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     startTrackAt(q, prevIdx, true);
   }, [isPlaying, seekTo, startTrackAt]);
 
-  useEffect(() => {
-    audioEngine.setCallbacks(
-      (pos) => {
-        positionSecRef.current = pos;
-        setPositionSec(pos);
-      },
-      () => nextTrack(),
-    );
-  }, [nextTrack]);
-
-  // Sleep timer with gentle 3-second fade-out that pauses BOTH YouTube Music & local playback
-  const preSleepVolumeRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!sleepTimerEndsAt) {
-      if (preSleepVolumeRef.current !== null) {
-        const restore = preSleepVolumeRef.current;
-        preSleepVolumeRef.current = null;
-        setVolumeState(restore);
-        audioEngine.setVolume(restore);
-      }
-      return;
-    }
-
-    const id = window.setInterval(() => {
-      const remainingMs = sleepTimerEndsAt - Date.now();
-      if (remainingMs <= 0) {
-        audioEngine.pause();
-        setIsPlaying(false);
-        setExternalDeckPlaying(false);
-        setSleepTimerEndsAt(null);
-        if (preSleepVolumeRef.current !== null) {
-          const restore = preSleepVolumeRef.current;
-          preSleepVolumeRef.current = null;
-          setVolumeState(restore);
-          audioEngine.setVolume(restore);
-        }
-        showToast('Sleep timer paused playback');
-      } else if (remainingMs <= 3000) {
-        if (preSleepVolumeRef.current === null) {
-          preSleepVolumeRef.current = volume;
-        }
-        const faded = Math.max(0.02, preSleepVolumeRef.current * (remainingMs / 3000));
-        setVolumeState(faded);
-        audioEngine.setVolume(faded);
-      }
-    }, 250);
-    return () => window.clearInterval(id);
-  }, [sleepTimerEndsAt, showToast, volume]);
-
   const playTrack = useCallback(
     (track: Track, newQueue?: Track[]) => {
+      queueClearedManuallyRef.current = false;
       registerLiveTracks([track, ...(newQueue ?? [])]);
       const targetQueue = newQueue && newQueue.length > 0 ? newQueue : queueRef.current;
       const existingIdx = targetQueue.findIndex((t) => t.id === track.id);
@@ -1082,6 +1162,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const playQueue = useCallback(
     (list: Track[], startIndex = 0) => {
       if (list.length === 0) return;
+      queueClearedManuallyRef.current = false;
       registerLiveTracks(list);
       const safeIdx = Math.max(0, Math.min(list.length - 1, startIndex));
       startTrackAt(list, safeIdx, hasLoadedEngineRef.current);
@@ -1089,64 +1170,10 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [registerLiveTracks, startTrackAt],
   );
 
-  // --- Autoplay: keep the queue going with songs similar to what's playing ---
-  const radioRequestedForRef = useRef<Set<string>>(new Set());
-
-  const fetchSimilarTracks = useCallback(async (seed: Track, existing: Track[]): Promise<Track[]> => {
-    const params = new URLSearchParams({ limit: '30' });
-    if (seed.youtubeVideoId) params.set('videoId', seed.youtubeVideoId);
-    else {
-      params.set('title', seed.title);
-      params.set('artist', seed.artist);
-      params.set('durationSec', String(Math.round(seed.durationSec || 0)));
-    }
-    try {
-      const res = await fetch(`/api/youtube/radio?${params.toString()}`);
-      if (!res.ok) return [];
-      const data = (await res.json()) as { items?: LiveTrackPayload[] };
-      const norm = (s: string) =>
-        s
-          .toLowerCase()
-          .replace(/\s*[([].*?[)\]]/g, '')
-          .replace(/[^a-z0-9]/g, '');
-      // Skip anything already queued and any other version of a queued song title
-      const takenIds = new Set(existing.map((t) => t.youtubeVideoId || t.id));
-      const takenTitles = new Set(existing.map((t) => norm(t.title)));
-      const out: Track[] = [];
-      for (const item of data.items ?? []) {
-        const key = norm(item.title);
-        if (!key || takenTitles.has(key) || takenIds.has(item.youtubeVideoId || item.id)) continue;
-        takenTitles.add(key);
-        takenIds.add(item.youtubeVideoId || item.id);
-        out.push(livePayloadToTrack(item));
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }, []);
-
-  const radioGenRef = useRef(0);
-
-  const appendSimilarTo = useCallback(
-    async (seed: Track) => {
-      if (radioRequestedForRef.current.has(seed.id)) return;
-      radioRequestedForRef.current.add(seed.id);
-      const gen = radioGenRef.current;
-      const extra = await fetchSimilarTracks(seed, queueRef.current);
-      if (extra.length === 0 || gen !== radioGenRef.current) return;
-      registerLiveTracks(extra);
-      setQueue((prev) => {
-        const ids = new Set(prev.map((t) => t.id));
-        return [...prev, ...extra.filter((t) => !ids.has(t.id))];
-      });
-    },
-    [fetchSimilarTracks, registerLiveTracks],
-  );
-
   /** Play one song and follow it with similar songs (used for search results). */
   const playTrackWithRadio = useCallback(
     (track: Track) => {
+      queueClearedManuallyRef.current = false;
       registerLiveTracks([track]);
       radioRequestedForRef.current.delete(track.id);
       startTrackAt([track], 0, hasLoadedEngineRef.current);
@@ -1157,10 +1184,11 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // When the queue is about to run out (and repeat is off), top it up with similar songs
   useEffect(() => {
-    if (repeatMode !== 'off' || !currentTrack) return;
+    if (repeatMode !== 'off' || !currentTrack || queueClearedManuallyRef.current) return;
+    if (!hasLoadedEngineRef.current && !isPlaying) return;
     if (currentIndex < queue.length - 2) return;
     void appendSimilarTo(currentTrack);
-  }, [repeatMode, currentTrack, currentIndex, queue.length, appendSimilarTo]);
+  }, [repeatMode, currentTrack, currentIndex, queue.length, isPlaying, appendSimilarTo]);
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrack) return;
@@ -1234,8 +1262,62 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const handleExternalTrackEnded = useCallback(() => {
-    nextTrack();
-  }, [nextTrack]);
+    if (!completionGuardRef.current.tryConsume(playbackTokenRef.current)) {
+      console.debug('[CyanidePlayback] suppressed duplicate/stale track-ended event');
+      return;
+    }
+    console.debug('[CyanidePlayback] track-ended -> advance', { token: playbackTokenRef.current });
+    advanceTrack('ended');
+  }, [advanceTrack]);
+
+  useEffect(() => {
+    audioEngine.setCallbacks(
+      (pos) => {
+        positionSecRef.current = pos;
+        setPositionSec(pos);
+      },
+      () => handleExternalTrackEnded(),
+    );
+  }, [handleExternalTrackEnded]);
+
+  // Sleep timer with gentle 3-second fade-out that pauses BOTH YouTube Music & local playback
+  const preSleepVolumeRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!sleepTimerEndsAt) {
+      if (preSleepVolumeRef.current !== null) {
+        const restore = preSleepVolumeRef.current;
+        preSleepVolumeRef.current = null;
+        setVolumeState(restore);
+        audioEngine.setVolume(restore);
+      }
+      return;
+    }
+
+    const id = window.setInterval(() => {
+      const remainingMs = sleepTimerEndsAt - Date.now();
+      if (remainingMs <= 0) {
+        audioEngine.pause();
+        setIsPlaying(false);
+        setExternalDeckPlaying(false);
+        setSleepTimerEndsAt(null);
+        if (preSleepVolumeRef.current !== null) {
+          const restore = preSleepVolumeRef.current;
+          preSleepVolumeRef.current = null;
+          setVolumeState(restore);
+          audioEngine.setVolume(restore);
+        }
+        showToast('Sleep timer paused playback');
+      } else if (remainingMs <= 3000) {
+        if (preSleepVolumeRef.current === null) {
+          preSleepVolumeRef.current = volume;
+        }
+        const faded = Math.max(0.02, preSleepVolumeRef.current * (remainingMs / 3000));
+        setVolumeState(faded);
+        audioEngine.setVolume(faded);
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [sleepTimerEndsAt, showToast, volume]);
 
   // Recover automatically when YouTube reports an embed-restricted error (101 / 150) instead of skipping
   const handleExternalPlaybackError = useCallback(
@@ -1547,10 +1629,12 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const playNextInQueue = useCallback(
     (track: Track) => {
+      queueClearedManuallyRef.current = false;
       setQueue((prev) => {
         const copy = [...prev];
         const insertAt = Math.min(copy.length, currentIndexRef.current + 1);
         copy.splice(insertAt, 0, track);
+        queueRef.current = copy;
         return copy;
       });
       showToast(`Playing "${track.title}" next`);
@@ -1560,7 +1644,12 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addToQueueEnd = useCallback(
     (track: Track) => {
-      setQueue((prev) => [...prev, track]);
+      queueClearedManuallyRef.current = false;
+      setQueue((prev) => {
+        const next = [...prev, track];
+        queueRef.current = next;
+        return next;
+      });
       showToast(`Added "${track.title}" to queue`);
     },
     [showToast],
@@ -1572,10 +1661,15 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const copy = [...prev];
       copy.splice(index, 1);
       if (index < currentIndexRef.current) {
-        setCurrentIndex((c) => Math.max(0, c - 1));
+        const nextIdx = Math.max(0, currentIndexRef.current - 1);
+        currentIndexRef.current = nextIdx;
+        setCurrentIndex(nextIdx);
       } else if (index === currentIndexRef.current) {
-        setCurrentIndex(Math.min(index, copy.length - 1));
+        const nextIdx = Math.min(index, copy.length - 1);
+        currentIndexRef.current = nextIdx;
+        setCurrentIndex(nextIdx);
       }
+      queueRef.current = copy;
       return copy;
     });
   }, []);
@@ -1587,21 +1681,29 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const [moved] = copy.splice(fromIdx, 1);
       copy.splice(toIdx, 0, moved);
       const cur = currentIndexRef.current;
-      if (fromIdx === cur) setCurrentIndex(toIdx);
-      else if (fromIdx < cur && toIdx >= cur) setCurrentIndex(cur - 1);
-      else if (fromIdx > cur && toIdx <= cur) setCurrentIndex(cur + 1);
+      let nextIdx = cur;
+      if (fromIdx === cur) nextIdx = toIdx;
+      else if (fromIdx < cur && toIdx >= cur) nextIdx = cur - 1;
+      else if (fromIdx > cur && toIdx <= cur) nextIdx = cur + 1;
+      currentIndexRef.current = nextIdx;
+      setCurrentIndex(nextIdx);
+      queueRef.current = copy;
       return copy;
     });
   }, []);
 
   const clearQueue = useCallback(() => {
+    queueClearedManuallyRef.current = true;
     radioGenRef.current += 1;
     setQueue((prev) => {
       const cur = prev[currentIndexRef.current];
       if (!cur) return prev;
       radioRequestedForRef.current.add(cur.id);
+      currentIndexRef.current = 0;
       setCurrentIndex(0);
-      return [cur];
+      const next = [cur];
+      queueRef.current = next;
+      return next;
     });
     showToast('Cleared upcoming queue');
   }, [showToast]);

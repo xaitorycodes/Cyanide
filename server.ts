@@ -1401,7 +1401,9 @@ async function startServer() {
     }
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     const abortCtrl = new AbortController();
-    req.on('close', () => abortCtrl.abort());
+    res.on('close', () => {
+      if (!res.writableEnded) abortCtrl.abort();
+    });
 
     const fetchUpstream = async (forceRefresh: boolean) => {
       const resolved = await resolveDirectAudioStream(videoId, forceRefresh);

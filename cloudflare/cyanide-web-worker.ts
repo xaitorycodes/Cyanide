@@ -193,7 +193,7 @@ async function handleApi(apiPath: string, url: URL): Promise<Response> {
       const q = artist ? `${artist} similar songs` : title || 'popular music';
       const items = await searchCatalog(q, 'songs', 18);
       const tracks = items.filter((i) => i.id !== videoId).map(catalogToLiveTrack);
-      return json({ tracks }, 200, 'public, max-age=300');
+      return json({ items: tracks, tracks }, 200, 'public, max-age=300');
     }
 
     if (apiPath === '/api/lyrics/auto') {

@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('yumaDesktop', {
   setDiscordEnabled: (enabled) => ipcRenderer.invoke('yuma:discord-set-enabled', Boolean(enabled)),
   connectDiscord: () => ipcRenderer.invoke('yuma:discord-connect'),
   disconnectDiscord: () => ipcRenderer.invoke('yuma:discord-disconnect'),
+  getDiscordDiagnostics: () => ipcRenderer.invoke('yuma:discord-diagnostics'),
   getSecureAuth: () => ipcRenderer.invoke('yuma:auth-get'),
   setSecureAuth: (json) => ipcRenderer.invoke('yuma:auth-set', String(json || '')),
   clearSecureAuth: () => ipcRenderer.invoke('yuma:auth-clear'),

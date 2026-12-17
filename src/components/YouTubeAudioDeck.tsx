@@ -11,9 +11,19 @@ interface CyanideAndroidNativePlayer {
     artworkUrl: string,
     durationSec: number,
   ) => void;
+  playNativeAudioWithSeq?: (
+    url: string,
+    title: string,
+    artist: string,
+    album: string,
+    artworkUrl: string,
+    durationSec: number,
+    playSeq: number,
+  ) => void;
   pauseNativeAudio?: () => void;
   resumeNativeAudio?: () => void;
   seekNativeAudio?: (positionSec: number) => void;
+  seekNativeAudioWithAutoPlay?: (positionSec: number, autoPlay: boolean) => void;
   setNativeAudioVolume?: (volume: number) => void;
   stopNativeAudio?: () => void;
 }
@@ -182,8 +192,11 @@ export const YouTubeAudioDeck: React.FC = () => {
   const nativeStreamVideoRef = useRef<string | null>(null);
   const currentTrackRef = useRef(currentTrack);
   currentTrackRef.current = currentTrack;
+  const nativePlaySeqRef = useRef(0);
+  const nativeEndedSeqRef = useRef(-1);
   const pendingNativeTrackRef = useRef<{
     key: string;
+    playSeq: number;
     proxyUrl: string;
     title: string;
     artist: string;
@@ -193,10 +206,36 @@ export const YouTubeAudioDeck: React.FC = () => {
   } | null>(null);
   const nativeStartedKeyRef = useRef<string | null>(null);
 
+  const invokePlayNative = (
+    bridge: CyanideAndroidNativePlayer,
+    item: { proxyUrl: string; title: string; artist: string; album: string; artworkUrl: string; durationSec: number; playSeq: number },
+  ) => {
+    if (typeof bridge.playNativeAudioWithSeq === 'function') {
+      bridge.playNativeAudioWithSeq(
+        item.proxyUrl,
+        item.title,
+        item.artist,
+        item.album,
+        item.artworkUrl,
+        item.durationSec,
+        item.playSeq,
+      );
+    } else {
+      bridge.playNativeAudio?.(
+        item.proxyUrl,
+        item.title,
+        item.artist,
+        item.album,
+        item.artworkUrl,
+        item.durationSec,
+      );
+    }
+  };
+
   useEffect(() => {
     const bridge = getNativePlayerBridge();
     const track = currentTrackRef.current;
-    if (!bridge || !videoId || !track) {
+    if (!bridge || !track) {
       pendingNativeTrackRef.current = null;
       nativeStartedKeyRef.current = null;
       setNativeStreamMode('idle');
@@ -205,74 +244,70 @@ export const YouTubeAudioDeck: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
+    if (!videoId) {
+      // Waiting for Spotify/metadata -> YouTube ID resolution: keep foreground service alive if playing
+      pendingNativeTrackRef.current = null;
+      nativeStartedKeyRef.current = null;
+      setNativeStreamMode('resolving');
+      if (!isPlayingRef.current) {
+        setNativeServiceOwnsMediaSession(false);
+        bridge.stopNativeAudio?.();
+      }
+      return;
+    }
+
     const trackKey = `${track.id}:${videoId}`;
     nativeStreamVideoRef.current = videoId;
-    pendingNativeTrackRef.current = null;
-    nativeStartedKeyRef.current = null;
-    setNativeStreamMode('resolving');
+    nativeEndedSeqRef.current = -1;
+    const playSeq = ++nativePlaySeqRef.current;
 
-    // Pause any fallback iframe while resolving native stream
+    // Pause any fallback iframe while native proxy handles playback
     try {
       playerRef.current?.pauseVideo();
     } catch {
       // ignore
     }
 
-    fetch(`/api/youtube/stream?videoId=${encodeURIComponent(videoId)}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { url?: string; durationSec?: number } | null) => {
-        if (cancelled) return;
-        const latestTrack = currentTrackRef.current ?? track;
-        if (data?.url) {
-          const proxyUrl = `${LOCAL_SERVER}/api/youtube/audio-proxy/${encodeURIComponent(videoId)}`;
-          const durSec = data.durationSec || latestTrack.durationSec || 0;
-          pendingNativeTrackRef.current = {
-            key: trackKey,
-            proxyUrl,
-            title: latestTrack.title,
-            artist: latestTrack.artist,
-            album: latestTrack.album || '',
-            artworkUrl: latestTrack.artworkUrl || '',
-            durationSec: durSec,
-          };
-          setNativeStreamMode('native');
-          setNativeServiceOwnsMediaSession(true);
-          if (isPlayingRef.current) {
-            nativeStartedKeyRef.current = trackKey;
-            bridge.playNativeAudio?.(
-              proxyUrl,
-              latestTrack.title,
-              latestTrack.artist,
-              latestTrack.album || '',
-              latestTrack.artworkUrl || '',
-              durSec,
-            );
-          }
-        } else {
-          setNativeServiceOwnsMediaSession(false);
-          setNativeStreamMode('iframe');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setNativeServiceOwnsMediaSession(false);
-          setNativeStreamMode('iframe');
-        }
-      });
-
-    return () => {
-      cancelled = true;
+    const proxyUrl = `${LOCAL_SERVER}/api/youtube/audio-proxy/${encodeURIComponent(videoId)}`;
+    const nextItem = {
+      key: trackKey,
+      playSeq,
+      proxyUrl,
+      title: track.title,
+      artist: track.artist,
+      album: track.album || '',
+      artworkUrl: track.artworkUrl || '',
+      durationSec: track.durationSec || 0,
     };
+    pendingNativeTrackRef.current = nextItem;
+    nativeStartedKeyRef.current = null;
+    setNativeStreamMode('native');
+    setNativeServiceOwnsMediaSession(true);
+    if (isPlayingRef.current) {
+      nativeStartedKeyRef.current = trackKey;
+      invokePlayNative(bridge, nextItem);
+    }
   }, [videoId, currentTrack?.id]);
 
   // Listen to native Android MediaPlayer events (time, playing, ended, error -> iframe fallback)
   useEffect(() => {
     if (!isNativeApp()) return;
     const onNativeEvt = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ type?: string; positionSec?: number; durationSec?: number; playing?: boolean }>).detail;
+      const detail = (evt as CustomEvent<{
+        type?: string;
+        positionSec?: number;
+        durationSec?: number;
+        playing?: boolean;
+        playSeq?: number;
+      }>).detail;
       if (!detail?.type) return;
+      if (typeof detail.playSeq === 'number' && detail.playSeq > 0 && detail.playSeq !== nativePlaySeqRef.current) {
+        return;
+      }
       if (detail.type === 'time' || detail.type === 'playing') {
+        if (detail.type === 'playing') {
+          nativeEndedSeqRef.current = -1;
+        }
         onPlayingChangeRef.current(Boolean(detail.playing));
         if (typeof detail.durationSec === 'number' && detail.durationSec > 10) {
           onDurationChangeRef.current(detail.durationSec);
@@ -281,6 +316,8 @@ export const YouTubeAudioDeck: React.FC = () => {
           syncExternalPosition(detail.positionSec);
         }
       } else if (detail.type === 'ended') {
+        if (nativeEndedSeqRef.current === nativePlaySeqRef.current) return;
+        nativeEndedSeqRef.current = nativePlaySeqRef.current;
         onPlayingChangeRef.current(false);
         onEndedRef.current();
       } else if (detail.type === 'error') {
@@ -301,14 +338,7 @@ export const YouTubeAudioDeck: React.FC = () => {
       const pending = pendingNativeTrackRef.current;
       if (pending && nativeStartedKeyRef.current !== pending.key) {
         nativeStartedKeyRef.current = pending.key;
-        bridge.playNativeAudio?.(
-          pending.proxyUrl,
-          pending.title,
-          pending.artist,
-          pending.album,
-          pending.artworkUrl,
-          pending.durationSec,
-        );
+        invokePlayNative(bridge, pending);
       } else {
         bridge.resumeNativeAudio?.();
       }
@@ -326,7 +356,17 @@ export const YouTubeAudioDeck: React.FC = () => {
   useEffect(() => {
     const bridge = getNativePlayerBridge();
     if (!bridge || nativeStreamMode !== 'native' || !externalSeekRequest) return;
-    bridge.seekNativeAudio?.(Math.max(0, externalSeekRequest.sec));
+    const sec = Math.max(0, externalSeekRequest.sec);
+    const autoPlay = Boolean(externalSeekRequest.autoPlay);
+    if (autoPlay) {
+      nativeEndedSeqRef.current = -1;
+    }
+    if (typeof bridge.seekNativeAudioWithAutoPlay === 'function') {
+      bridge.seekNativeAudioWithAutoPlay(sec, autoPlay);
+    } else {
+      bridge.seekNativeAudio?.(sec);
+      if (autoPlay) bridge.resumeNativeAudio?.();
+    }
   }, [externalSeekRequest, nativeStreamMode]);
 
   const useIframe = !isNativeApp() || nativeStreamMode === 'iframe';
@@ -361,6 +401,12 @@ export const YouTubeAudioDeck: React.FC = () => {
 
     return () => controller.abort();
   }, [videoId, appearance.sponsorBlockEnabled]);
+
+  const iframeLoadSeqRef = useRef(0);
+  const iframeCompletedSeqRef = useRef(-1);
+  const maxSeenPosRef = useRef(0);
+  const spuriousRetryCountRef = useRef(0);
+  const justLoadedVideoRef = useRef<string | null>(null);
 
   // Initialize YT.Player once when first YouTube track is requested (skipped while Android NativeAudioService handles playback)
   useEffect(() => {
@@ -397,6 +443,10 @@ export const YouTubeAudioDeck: React.FC = () => {
           onReady: (evt) => {
             readyRef.current = true;
             activeVideoIdRef.current = videoId;
+            iframeLoadSeqRef.current += 1;
+            maxSeenPosRef.current = 0;
+            spuriousRetryCountRef.current = 0;
+            justLoadedVideoRef.current = videoId;
             lastLoadAtRef.current = Date.now();
             evt.target.setVolume(Math.round(volumeRef.current * 100));
             if (mutedRef.current) evt.target.mute();
@@ -425,23 +475,44 @@ export const YouTubeAudioDeck: React.FC = () => {
               return;
             }
 
-            if (state === YT.PlayerState.BUFFERING || state === YT.PlayerState.PAUSED || state === YT.PlayerState.CUED) {
+            if (state === YT.PlayerState.CUED) {
+              if (isPlayingRef.current && justLoadedVideoRef.current === activeVideoIdRef.current && p) {
+                justLoadedVideoRef.current = null;
+                try {
+                  p.playVideo();
+                  return;
+                } catch {
+                  // fall through
+                }
+              }
+              onPlayingChangeRef.current(false);
+              return;
+            }
+
+            if (state === YT.PlayerState.BUFFERING || state === YT.PlayerState.PAUSED) {
               onPlayingChangeRef.current(false);
               return;
             }
 
             if (state === YT.PlayerState.ENDED) {
               onPlayingChangeRef.current(false);
+              if (iframeCompletedSeqRef.current === iframeLoadSeqRef.current) return;
               // Guard against premature ENDED firing right after loadVideoById or transient hiccups
               const msSinceLoad = Date.now() - lastLoadAtRef.current;
-              if (msSinceLoad < 1600) return;
+              if (msSinceLoad < 1500) return;
 
               try {
                 const dur = p ? p.getDuration() : 0;
                 const cur = p ? p.getCurrentTime() : 0;
-                // Only advance if genuinely near the end of the track (or duration unavailable after >8s)
-                if (dur > 10 && cur < Math.max(5, dur - 4.5)) {
-                  // Spurious mid-song ENDED; attempt resume instead of skipping track
+                // Only treat as spurious mid-song end if genuinely mid-track and not reset to 0 after ending
+                if (
+                  dur > 15 &&
+                  cur > 1 &&
+                  cur < dur - 8 &&
+                  maxSeenPosRef.current < dur - 8 &&
+                  spuriousRetryCountRef.current < 1
+                ) {
+                  spuriousRetryCountRef.current += 1;
                   if (isPlayingRef.current && p) {
                     p.seekTo(cur, true);
                     p.playVideo();
@@ -452,6 +523,7 @@ export const YouTubeAudioDeck: React.FC = () => {
                 // ignore and proceed
               }
 
+              iframeCompletedSeqRef.current = iframeLoadSeqRef.current;
               onEndedRef.current();
             }
           },
@@ -480,6 +552,7 @@ export const YouTubeAudioDeck: React.FC = () => {
 
     if (!useIframe || !videoId) {
       activeVideoIdRef.current = null;
+      justLoadedVideoRef.current = null;
       onPlayingChangeRef.current(false);
       p.pauseVideo();
       return;
@@ -487,6 +560,10 @@ export const YouTubeAudioDeck: React.FC = () => {
 
     if (activeVideoIdRef.current !== videoId) {
       activeVideoIdRef.current = videoId;
+      iframeLoadSeqRef.current += 1;
+      maxSeenPosRef.current = 0;
+      spuriousRetryCountRef.current = 0;
+      justLoadedVideoRef.current = videoId;
       lastLoadAtRef.current = Date.now();
       lastReportedDurRef.current = 0;
       onPlayingChangeRef.current(false);
@@ -502,6 +579,10 @@ export const YouTubeAudioDeck: React.FC = () => {
   useEffect(() => {
     const p = playerRef.current;
     if (!useIframe || !p || !readyRef.current || !videoId) return;
+    if (justLoadedVideoRef.current === videoId) {
+      justLoadedVideoRef.current = null;
+      return;
+    }
     if (isPlaying) {
       p.playVideo();
     } else {
@@ -526,13 +607,16 @@ export const YouTubeAudioDeck: React.FC = () => {
     applyRateToPlayer(p, computedRate);
   }, [computedRate, videoId]);
 
-  // Sync explicit seek requests (including back-to-0 rewind!)
+  // Sync explicit seek requests (including back-to-0 rewind & Repeat One replay)
   useEffect(() => {
     const p = playerRef.current;
     if (!useIframe || !p || !readyRef.current || !videoId || !externalSeekRequest) return;
     try {
+      iframeLoadSeqRef.current += 1;
+      maxSeenPosRef.current = Math.max(0, externalSeekRequest.sec);
+      spuriousRetryCountRef.current = 0;
       p.seekTo(Math.max(0, externalSeekRequest.sec), true);
-      if (isPlayingRef.current) {
+      if (isPlayingRef.current || externalSeekRequest.autoPlay) {
         p.playVideo();
       }
     } catch {
@@ -555,6 +639,9 @@ export const YouTubeAudioDeck: React.FC = () => {
 
         const cur = p.getCurrentTime();
         const dur = p.getDuration();
+        if (Number.isFinite(cur) && cur > maxSeenPosRef.current) {
+          maxSeenPosRef.current = cur;
+        }
         if (Number.isFinite(dur) && dur > 10 && Math.abs(dur - lastReportedDurRef.current) > 1.5) {
           lastReportedDurRef.current = dur;
           onDurationChangeRef.current(dur);

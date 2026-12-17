@@ -156,12 +156,25 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static void wakeWebViewForBackgroundDispatch(WebView webView) {
+        if (webView == null) return;
+        try {
+            webView.onResume();
+            webView.resumeTimers();
+        } catch (Exception ignored) {
+        }
+    }
+
     public static void dispatchAudioCommand(String command) {
         MainActivity activity = activeInstance.get();
         if (activity == null || activity.isFinishing()) return;
         activity.runOnUiThread(() -> {
             WebView webView = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
             if (webView != null) {
+                if ("next".equals(command) || "prev".equals(command) || "resume".equals(command)
+                    || "toggleLike".equals(command) || "cycleRepeat".equals(command)) {
+                    wakeWebViewForBackgroundDispatch(webView);
+                }
                 webView.evaluateJavascript(
                     "window.dispatchEvent(new CustomEvent('cyanide:native-audio', { detail: '" + command + "' }));",
                     null
@@ -171,12 +184,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     public static void dispatchNativeAudioEvent(String type, double positionSec, double durationSec, boolean playing) {
+        dispatchNativeAudioEvent(type, positionSec, durationSec, playing, 0);
+    }
+
+    public static void dispatchNativeAudioEvent(String type, double positionSec, double durationSec, boolean playing, int playSeq) {
         MainActivity activity = activeInstance.get();
         if (activity == null || activity.isFinishing()) return;
         activity.runOnUiThread(() -> {
             WebView webView = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
             if (webView != null) {
-                String detail = "{\"type\":\"" + type + "\",\"positionSec\":" + positionSec + ",\"durationSec\":" + durationSec + ",\"playing\":" + playing + "}";
+                if ("ended".equals(type) || "error".equals(type)) {
+                    wakeWebViewForBackgroundDispatch(webView);
+                }
+                String detail = "{\"type\":\"" + type + "\",\"positionSec\":" + positionSec + ",\"durationSec\":" + durationSec + ",\"playing\":" + playing + ",\"playSeq\":" + playSeq + "}";
                 webView.evaluateJavascript(
                     "window.dispatchEvent(new CustomEvent('cyanide:native-player', { detail: " + detail + " }));",
                     null
@@ -230,9 +250,15 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void playNativeAudio(String url, String title, String artist, String album, String artworkUrl, double durationSec) {
-            Log.d(TAG, "playNativeAudio title=" + title);
+            playNativeAudioWithSeq(url, title, artist, album, artworkUrl, durationSec, 0);
+        }
+
+        @JavascriptInterface
+        public void playNativeAudioWithSeq(String url, String title, String artist, String album, String artworkUrl, double durationSec, int playSeq) {
+            Log.d(TAG, "playNativeAudioWithSeq seq=" + playSeq + " title=" + title);
             audioPlaying = true;
             runOnUiThread(() -> {
+                acquirePlaybackResources();
                 Intent i = new Intent(MainActivity.this, NativeAudioService.class);
                 i.setAction(NativeAudioService.ACTION_PLAY_URL);
                 i.putExtra("url", url);
@@ -241,6 +267,7 @@ public class MainActivity extends BridgeActivity {
                 i.putExtra("album", album);
                 i.putExtra("artworkUrl", artworkUrl);
                 i.putExtra("durationSec", durationSec);
+                i.putExtra("playSeq", playSeq);
                 sendToNativeAudio(i);
             });
         }
@@ -267,10 +294,16 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void seekNativeAudio(double positionSec) {
+            seekNativeAudioWithAutoPlay(positionSec, false);
+        }
+
+        @JavascriptInterface
+        public void seekNativeAudioWithAutoPlay(double positionSec, boolean autoPlay) {
             runOnUiThread(() -> {
                 Intent i = new Intent(MainActivity.this, NativeAudioService.class);
                 i.setAction(NativeAudioService.ACTION_SEEK);
                 i.putExtra("positionSec", positionSec);
+                i.putExtra("autoPlay", autoPlay);
                 sendToNativeAudio(i);
             });
         }

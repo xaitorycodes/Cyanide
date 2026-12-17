@@ -506,6 +506,7 @@ app.whenReady().then(async () => {
 
   // Discord Desktop Rich Presence manager stays disabled until user signs in and setting allows it
   discordIpc = new DiscordIpcManager((status) => {
+    console.log('[DiscordIPC] status:', { connected: status.connected, reason: status.reason });
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('yuma:discord-status', status);
     }
@@ -741,6 +742,11 @@ async function downloadAndInstallUpdate() {
   ipcMain.handle('yuma:discord-disconnect', () => {
     if (!discordIpc) return { connected: false, running: false, reason: 'Discord IPC not initialized' };
     return discordIpc.disconnect();
+  });
+
+  ipcMain.handle('yuma:discord-diagnostics', () => {
+    if (!discordIpc) return null;
+    return discordIpc.getDiagnostics();
   });
 
   const getVaultFilePath = () => path.join(app.getPath('userData'), 'discord-auth.vault');

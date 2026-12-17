@@ -7,6 +7,8 @@ const OP_FRAME = 1;
 const OP_CLOSE = 2;
 const OP_PING = 3;
 const OP_PONG = 4;
+const DEFAULT_DISCORD_CLIENT_ID = '1582597471744426047';
+const RECONNECT_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000, 60_000];
 
 function encodeFrame(opcode, payload) {
   const json = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -42,17 +44,23 @@ function clampDiscordText(raw, fallback) {
  * and broadcasts "Listening to <song>" Rich Presence with album art and live timestamps.
  */
 class DiscordIpcManager {
-  constructor(onStatusChange) {
+  constructor(onStatusChange, options = {}) {
     this.onStatusChange = onStatusChange;
+    this.ipcPathForIndex = typeof options.ipcPathForIndex === 'function' ? options.ipcPathForIndex : getIpcPath;
     this.socket = null;
     this.connected = false;
     this.connecting = false;
     this.username = null;
     this.lastActivity = null;
-    this.pollTimer = null;
+    this.pendingActivity = null;
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
     this.recvBuffer = Buffer.alloc(0);
     this.overrideClientId = '';
     this.enabled = false;
+    this.pendingSetActivity = new Map();
+    this.lastActivityAckAt = null;
+    this.lastError = null;
     this.status = {
       connected: false,
       running: false,
@@ -64,7 +72,7 @@ class DiscordIpcManager {
     const clean = String(id || '').trim();
     if (/^\d{15,22}$/.test(clean) && clean !== this.overrideClientId) {
       this.overrideClientId = clean;
-      if (!this.connected && !this.connecting) {
+      if (this.enabled && !this.connected && !this.connecting) {
         this.tryConnect();
       }
     }
@@ -74,11 +82,25 @@ class DiscordIpcManager {
     const envId = (process.env.DISCORD_CLIENT_ID || '').trim();
     if (/^\d{15,22}$/.test(envId)) return envId;
     if (/^\d{15,22}$/.test(this.overrideClientId)) return this.overrideClientId;
-    return '';
+    return DEFAULT_DISCORD_CLIENT_ID;
   }
 
   getStatus() {
     return { ...this.status };
+  }
+
+  getDiagnostics() {
+    return {
+      enabled: this.enabled,
+      connected: this.connected,
+      connecting: this.connecting,
+      clientIdConfigured: Boolean(this.getClientId()),
+      username: this.username,
+      hasQueuedActivity: Boolean(this.lastActivity || this.pendingActivity),
+      lastActivityAckAt: this.lastActivityAckAt,
+      lastError: this.lastError,
+      reconnectAttempt: this.reconnectAttempt,
+    };
   }
 
   emitStatus(next) {
@@ -93,17 +115,44 @@ class DiscordIpcManager {
     }
   }
 
+  clearReconnectTimer() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  scheduleReconnect() {
+    this.clearReconnectTimer();
+    if (!this.enabled || this.connected || this.connecting) return;
+    const delay = RECONNECT_BACKOFF_MS[Math.min(this.reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.enabled && !this.connected && !this.connecting) {
+        this.tryConnect();
+      }
+    }, delay);
+  }
+
   setEnabled(enabled) {
     const next = Boolean(enabled);
     if (this.enabled === next) {
-      if (next && !this.pollTimer) this.start();
+      if (next && !this.connected && !this.connecting && !this.reconnectTimer) {
+        this.start();
+      }
       return this.getStatus();
     }
     this.enabled = next;
     if (!next) {
       this.lastActivity = null;
+      this.pendingActivity = null;
       this.stop('Discord Desktop integration disabled in Settings');
     } else {
+      this.reconnectAttempt = 0;
+      if (!this.lastActivity && this.pendingActivity) {
+        this.lastActivity = this.pendingActivity;
+      }
       this.start();
     }
     return this.getStatus();
@@ -111,6 +160,10 @@ class DiscordIpcManager {
 
   connect() {
     this.enabled = true;
+    this.reconnectAttempt = 0;
+    if (!this.lastActivity && this.pendingActivity) {
+      this.lastActivity = this.pendingActivity;
+    }
     this.start();
     this.tryConnect();
     return this.getStatus();
@@ -119,25 +172,20 @@ class DiscordIpcManager {
   disconnect() {
     this.enabled = false;
     this.lastActivity = null;
+    this.pendingActivity = null;
     this.stop('Disconnected from Discord Desktop');
     return this.getStatus();
   }
 
   start() {
-    if (!this.enabled || this.pollTimer) return;
-    this.tryConnect();
-    this.pollTimer = setInterval(() => {
-      if (this.enabled && !this.connected && !this.connecting) {
-        this.tryConnect();
-      }
-    }, 5_000);
+    if (!this.enabled) return;
+    if (!this.connected && !this.connecting) {
+      this.tryConnect();
+    }
   }
 
   stop(reason) {
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.clearReconnectTimer();
     this.clearActivity();
     this.destroySocket();
     if (reason) {
@@ -163,6 +211,7 @@ class DiscordIpcManager {
     this.connecting = false;
     this.username = null;
     this.recvBuffer = Buffer.alloc(0);
+    this.pendingSetActivity.clear();
   }
 
   tryConnect() {
@@ -177,20 +226,26 @@ class DiscordIpcManager {
       return;
     }
     if (this.connected || this.connecting) return;
+    this.clearReconnectTimer();
     this.connecting = true;
 
     const tryIndex = (idx) => {
+      if (!this.enabled) {
+        this.connecting = false;
+        return;
+      }
       if (idx > 9) {
         this.connecting = false;
         this.emitStatus({
           connected: false,
           running: false,
-          reason: 'Discord Desktop not detected in background (auto-checking every 5s)',
+          reason: 'Discord Desktop not detected in background',
         });
+        this.scheduleReconnect();
         return;
       }
 
-      const ipcPath = getIpcPath(idx);
+      const ipcPath = this.ipcPathForIndex(idx);
       const sock = net.createConnection(ipcPath);
       let settled = false;
 
@@ -207,21 +262,33 @@ class DiscordIpcManager {
 
       sock.once('connect', () => {
         settled = true;
+        if (!this.enabled) {
+          try {
+            sock.destroy();
+          } catch {
+            // ignore
+          }
+          this.connecting = false;
+          return;
+        }
         this.socket = sock;
         this.recvBuffer = Buffer.alloc(0);
 
         sock.on('data', (chunk) => this.handleData(chunk));
         sock.on('close', () => {
+          console.log('[DiscordIPC] socket closed');
           this.destroySocket();
           if (this.enabled) {
             this.emitStatus({
               connected: false,
               running: false,
-              reason: 'Discord closed — waiting to reconnect automatically',
+              reason: 'Discord closed — reconnecting with backoff',
             });
+            this.scheduleReconnect();
           }
         });
-        sock.on('error', () => {
+        sock.on('error', (err) => {
+          console.warn('[DiscordIPC] socket error:', err?.message || err);
           this.destroySocket();
         });
 
@@ -229,6 +296,7 @@ class DiscordIpcManager {
           sock.write(encodeFrame(OP_HANDSHAKE, { v: 1, client_id: clientId }));
         } catch {
           this.destroySocket();
+          if (this.enabled) this.scheduleReconnect();
         }
       });
     };
@@ -261,33 +329,65 @@ class DiscordIpcManager {
         this.socket.write(encodeFrame(OP_PONG, parsed));
       } else if (op === OP_CLOSE) {
         const closeMsg = parsed?.message ? `Discord closed (${parsed.message})` : 'Discord closed connection';
+        console.warn('[DiscordIPC] close frame:', closeMsg);
         this.destroySocket();
         this.emitStatus({
           connected: false,
           running: false,
           reason: closeMsg,
         });
+        if (this.enabled) this.scheduleReconnect();
         return;
       } else if (op === OP_FRAME && parsed?.evt === 'ERROR') {
+        const errCode = parsed?.data?.code;
         const errMsg = parsed?.data?.message || 'Discord rejected Rich Presence payload';
-        this.emitStatus({
-          connected: this.connected,
-          running: true,
-          username: this.username || undefined,
-          reason: `Discord error: ${errMsg}`,
-        });
+        this.lastError = errMsg;
+        console.warn('[DiscordIPC] RPC error', errCode, errMsg);
+        const nonce = parsed?.nonce;
+        const pending = nonce ? this.pendingSetActivity.get(nonce) : null;
+        if (nonce) this.pendingSetActivity.delete(nonce);
+        if (pending && pending.fallbackLevel < 2) {
+          console.log('[DiscordIPC] retrying SET_ACTIVITY with fallback level', pending.fallbackLevel + 1);
+          this.pushActivityFrame(pending.payload, pending.fallbackLevel + 1);
+        } else {
+          this.emitStatus({
+            connected: this.connected,
+            running: true,
+            username: this.username || undefined,
+            reason: `Discord error: ${errMsg}`,
+          });
+        }
       } else if (op === OP_FRAME && parsed?.cmd === 'DISPATCH' && parsed?.evt === 'READY') {
         this.connected = true;
         this.connecting = false;
+        this.reconnectAttempt = 0;
+        this.lastError = null;
+        this.clearReconnectTimer();
         this.username = parsed?.data?.user?.global_name || parsed?.data?.user?.username || 'Discord';
+        console.log('[DiscordIPC] READY connected user =', this.username);
         this.emitStatus({
           connected: true,
           running: true,
           username: this.username,
           reason: `Connected to Discord (${this.username})`,
         });
-        if (this.lastActivity) {
-          this.pushActivityFrame(this.lastActivity);
+        const queued = this.lastActivity || this.pendingActivity;
+        if (queued) {
+          this.lastActivity = queued;
+          this.pendingActivity = null;
+          this.pushActivityFrame(queued, 0);
+        }
+      } else if (op === OP_FRAME && parsed?.cmd === 'SET_ACTIVITY' && !parsed?.evt) {
+        if (parsed?.nonce) this.pendingSetActivity.delete(parsed.nonce);
+        this.lastActivityAckAt = Date.now();
+        this.lastError = null;
+        if (this.connected) {
+          this.emitStatus({
+            connected: true,
+            running: true,
+            username: this.username || undefined,
+            reason: `Connected to Discord (${this.username || 'Discord'})`,
+          });
         }
       }
     }
@@ -295,8 +395,10 @@ class DiscordIpcManager {
 
   setActivity(payload) {
     if (!this.enabled) {
+      this.pendingActivity = payload && payload.title ? payload : null;
       return { ok: false, disabled: true };
     }
+    this.pendingActivity = null;
     if (!payload || !payload.title) {
       this.lastActivity = null;
       if (this.connected) this.clearActivity();
@@ -307,7 +409,7 @@ class DiscordIpcManager {
       if (!this.connecting) this.tryConnect();
       return { ok: false, queued: true };
     }
-    this.pushActivityFrame(this.lastActivity);
+    this.pushActivityFrame(this.lastActivity, 0);
     return { ok: true };
   }
 
@@ -328,36 +430,42 @@ class DiscordIpcManager {
     }
   }
 
-  pushActivityFrame(payload) {
-    if (!this.connected || !this.socket) return;
-    if (!payload) {
-      this.clearActivity();
-      return;
-    }
-
+  buildActivityPayload(payload, fallbackLevel = 0) {
     const nowSec = Math.floor(Date.now() / 1000);
     const pos = Math.max(0, Math.floor(payload.positionSec || 0));
     const dur = Math.max(0, Math.floor(payload.durationSec || 0));
 
     const artist = payload.artist || 'Unknown Artist';
     const activity = {
-      type: 2, // Listening to
-      // Show "Listening to <song name>" (details) with "by <artist>"
-      status_display_type: 2, // 0 = app name, 1 = state, 2 = details
+      type: 2, // Listening
       details: clampDiscordText(payload.isPlaying ? payload.title : `${payload.title} (paused)`, 'Cyanide'),
       state: clampDiscordText(`by ${artist}`, 'by Unknown Artist'),
-      buttons: [
-        { label: 'Open Cyanide', url: 'https://f00lish.xyz/cyanide/' },
-      ],
       instance: false,
     };
 
-    // Only attach valid HTTPS artwork URLs so Discord never rejects missing developer asset keys
-    if (typeof payload.artworkUrl === 'string' && payload.artworkUrl.startsWith('https://')) {
-      activity.assets = {
-        large_image: payload.artworkUrl.slice(0, 256),
-        large_text: clampDiscordText(payload.album || 'Cyanide', 'Cyanide'),
-      };
+    if (fallbackLevel < 2) {
+      // Show "Listening to <song name>" (details) in Discord member list
+      activity.status_display_type = 2;
+
+      // Never truncate an artwork URL > 256 chars; fall back to crisp YouTube thumbnail if available
+      let artUrl = null;
+      if (typeof payload.artworkUrl === 'string' && payload.artworkUrl.startsWith('https://') && payload.artworkUrl.length <= 256) {
+        artUrl = payload.artworkUrl;
+      } else if (typeof payload.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(payload.videoId)) {
+        artUrl = `https://i.ytimg.com/vi/${payload.videoId}/hqdefault.jpg`;
+      }
+      if (artUrl) {
+        activity.assets = {
+          large_image: artUrl,
+          large_text: clampDiscordText(payload.album || 'Cyanide', 'Cyanide'),
+        };
+      }
+    }
+
+    if (fallbackLevel === 0) {
+      activity.buttons = [
+        { label: 'Open Cyanide', url: 'https://f00lish.xyz/cyanide/' },
+      ];
     }
 
     if (payload.isPlaying && dur > 0) {
@@ -368,6 +476,23 @@ class DiscordIpcManager {
       };
     }
 
+    return activity;
+  }
+
+  pushActivityFrame(payload, fallbackLevel = 0) {
+    if (!this.connected || !this.socket) return;
+    if (!payload) {
+      this.clearActivity();
+      return;
+    }
+
+    const activity = this.buildActivityPayload(payload, fallbackLevel);
+    const nonce = crypto.randomUUID();
+    this.pendingSetActivity.set(nonce, { payload, fallbackLevel });
+    if (this.pendingSetActivity.size > 20) {
+      this.pendingSetActivity.delete(this.pendingSetActivity.keys().next().value);
+    }
+
     try {
       this.socket.write(
         encodeFrame(OP_FRAME, {
@@ -376,10 +501,11 @@ class DiscordIpcManager {
             pid: process.pid,
             activity,
           },
-          nonce: crypto.randomUUID(),
+          nonce,
         }),
       );
     } catch {
+      this.pendingSetActivity.delete(nonce);
       this.destroySocket();
     }
   }

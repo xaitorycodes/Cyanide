@@ -432,7 +432,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Gate Electron Discord Desktop IPC strictly on authenticated session AND discordRpcEnabled
   useEffect(() => {
-    void window.yumaDesktop?.setDiscordEnabled?.(Boolean(me && appearance.discordRpcEnabled))?.catch(() => {});
+    void window.yumaDesktop?.setDiscordEnabled?.(Boolean(me && appearance.discordRpcEnabled !== false))?.catch(() => {});
   }, [me, appearance.discordRpcEnabled]);
 
   useEffect(() => {

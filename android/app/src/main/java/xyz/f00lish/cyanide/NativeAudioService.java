@@ -85,6 +85,8 @@ public class NativeAudioService extends Service {
     private boolean pausedByTransientLoss = false;
     private boolean noisyRegistered = false;
     private float currentVolume = 1.0f;
+    private int activePlaySeq = 0;
+    private boolean completionDispatched = false;
 
     private String currentTitle = "Cyanide";
     private String currentArtist = "";
@@ -95,6 +97,15 @@ public class NativeAudioService extends Service {
     private boolean currentLiked = false;
     private String currentRepeatMode = "off";
 
+    private final Runnable completionIdleTimeout = () -> {
+        if (!externalEngine && completionDispatched) {
+            Log.d(TAG, "completionIdleTimeout: no next track started within 8s -> settling to paused");
+            releaseWakeLock();
+            updateSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED, currentDurationMs);
+            updateNotification(false);
+        }
+    };
+
     private final Runnable positionTicker = new Runnable() {
         @Override
         public void run() {
@@ -104,7 +115,7 @@ public class NativeAudioService extends Service {
                     long posMs = Math.max(0, mediaPlayer.getCurrentPosition());
                     long durMs = Math.max(currentDurationMs, mediaPlayer.getDuration());
                     if (durMs > 0) currentDurationMs = durMs;
-                    MainActivity.dispatchNativeAudioEvent("time", posMs / 1000.0, durMs / 1000.0, playing);
+                    MainActivity.dispatchNativeAudioEvent("time", posMs / 1000.0, durMs / 1000.0, playing, activePlaySeq);
                     if (playing) {
                         handler.postDelayed(this, 250);
                     }
@@ -208,7 +219,7 @@ public class NativeAudioService extends Service {
                     );
                     MainActivity.dispatchNativeSeek(pos / 1000.0);
                 } else {
-                    seekInternal(pos);
+                    seekInternal(pos, false);
                 }
             }
 
@@ -243,9 +254,13 @@ public class NativeAudioService extends Service {
 
         switch (action) {
             case ACTION_PLAY_URL: {
+                handler.removeCallbacks(completionIdleTimeout);
                 externalEngine = false;
                 externalPlaying = false;
                 playWhenReady = true;
+                int seq = intent.getIntExtra("playSeq", activePlaySeq + 1);
+                activePlaySeq = seq;
+                completionDispatched = false;
                 String url = intent.getStringExtra("url");
                 currentTitle = safe(intent.getStringExtra("title"), "Cyanide");
                 currentArtist = safe(intent.getStringExtra("artist"), "");
@@ -257,8 +272,9 @@ public class NativeAudioService extends Service {
                 currentDurationMs = (long) (intent.getDoubleExtra("durationSec", 0) * 1000.0);
                 updateArtworkIfNeeded(artUrl);
                 if (url != null && !url.isEmpty()) {
+                    Log.d(TAG, "ACTION_PLAY_URL seq=" + seq + " title=" + currentTitle);
                     startForegroundNow(true);
-                    playStreamUrl(url);
+                    playStreamUrl(url, seq);
                 }
                 break;
             }
@@ -323,7 +339,8 @@ public class NativeAudioService extends Service {
                 break;
             case ACTION_SEEK: {
                 long posMs = (long) (intent.getDoubleExtra("positionSec", 0) * 1000.0);
-                seekInternal(posMs);
+                boolean autoPlay = intent.getBooleanExtra("autoPlay", false);
+                seekInternal(posMs, autoPlay);
                 break;
             }
             case ACTION_SET_VOLUME: {
@@ -365,9 +382,11 @@ public class NativeAudioService extends Service {
         }
     }
 
-    private void playStreamUrl(String url) {
+    private void playStreamUrl(String url, int seq) {
         handler.removeCallbacks(positionTicker);
+        handler.removeCallbacks(completionIdleTimeout);
         prepared = false;
+        completionDispatched = false;
         releaseMediaPlayer();
 
         if (!requestAudioFocus()) {
@@ -387,6 +406,7 @@ public class NativeAudioService extends Service {
             );
             mediaPlayer.setDataSource(url);
             mediaPlayer.setOnPreparedListener(mp -> {
+                if (seq != activePlaySeq || mp != mediaPlayer) return;
                 prepared = true;
                 long dur = mp.getDuration();
                 if (dur > 0) currentDurationMs = dur;
@@ -396,38 +416,48 @@ public class NativeAudioService extends Service {
                     mp.start();
                     updateSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING, 0);
                     startForegroundNow(true);
-                    MainActivity.dispatchNativeAudioEvent("playing", 0, currentDurationMs / 1000.0, true);
+                    MainActivity.dispatchNativeAudioEvent("playing", 0, currentDurationMs / 1000.0, true, seq);
                     handler.post(positionTicker);
                 } else {
                     updateSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED, 0);
                     updateNotification(false);
-                    MainActivity.dispatchNativeAudioEvent("paused", 0, currentDurationMs / 1000.0, false);
+                    MainActivity.dispatchNativeAudioEvent("paused", 0, currentDurationMs / 1000.0, false, seq);
                 }
             });
             mediaPlayer.setOnCompletionListener(mp -> {
+                if (seq != activePlaySeq || mp != mediaPlayer || !prepared || completionDispatched) return;
+                completionDispatched = true;
                 handler.removeCallbacks(positionTicker);
-                updateSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED, currentDurationMs);
-                MainActivity.dispatchNativeAudioEvent("ended", currentDurationMs / 1000.0, currentDurationMs / 1000.0, false);
+                Log.d(TAG, "onCompletion seq=" + seq + " title=" + currentTitle);
+                acquireWakeLock();
+                updateSessionPlaybackState(PlaybackStateCompat.STATE_BUFFERING, currentDurationMs);
+                handler.removeCallbacks(completionIdleTimeout);
+                handler.postDelayed(completionIdleTimeout, 8000);
+                MainActivity.dispatchNativeAudioEvent("ended", currentDurationMs / 1000.0, currentDurationMs / 1000.0, false, seq);
             });
             mediaPlayer.setOnErrorListener((mp, what, extra) -> {
-                Log.e(TAG, "NativeAudioService MediaPlayer error what=" + what + " extra=" + extra);
+                if (seq != activePlaySeq || mp != mediaPlayer) return true;
+                Log.e(TAG, "NativeAudioService MediaPlayer error seq=" + seq + " what=" + what + " extra=" + extra);
                 handler.removeCallbacks(positionTicker);
+                handler.removeCallbacks(completionIdleTimeout);
                 prepared = false;
-                MainActivity.dispatchNativeAudioEvent("error", 0, 0, false);
+                completionDispatched = true;
+                MainActivity.dispatchNativeAudioEvent("error", 0, 0, false, seq);
                 return true;
             });
             updateSessionMetadata();
             updateSessionPlaybackState(PlaybackStateCompat.STATE_BUFFERING, 0);
             mediaPlayer.prepareAsync();
         } catch (Exception e) {
-            Log.e(TAG, "NativeAudioService failed to load stream", e);
-            MainActivity.dispatchNativeAudioEvent("error", 0, 0, false);
+            Log.e(TAG, "NativeAudioService failed to load stream seq=" + seq, e);
+            MainActivity.dispatchNativeAudioEvent("error", 0, 0, false, seq);
         }
     }
 
     private void pauseInternal(boolean notifyJs) {
         playWhenReady = false;
         handler.removeCallbacks(positionTicker);
+        handler.removeCallbacks(completionIdleTimeout);
         if (!isForeground && !externalEngine && !prepared) {
             return;
         }
@@ -482,17 +512,35 @@ public class NativeAudioService extends Service {
         }
     }
 
-    private void seekInternal(long posMs) {
+    private void seekInternal(long posMs, boolean autoPlay) {
+        handler.removeCallbacks(completionIdleTimeout);
+        completionDispatched = false;
         if (!externalEngine && mediaPlayer != null && prepared) {
             try {
                 int clamped = (int) Math.max(0, Math.min(currentDurationMs > 0 ? currentDurationMs : posMs, posMs));
                 mediaPlayer.seekTo(clamped);
+                if (autoPlay && !mediaPlayer.isPlaying()) {
+                    playWhenReady = true;
+                    requestAudioFocus();
+                    acquireWakeLock();
+                    registerNoisyReceiver();
+                    mediaPlayer.start();
+                    startForegroundNow(true);
+                    handler.removeCallbacks(positionTicker);
+                    handler.post(positionTicker);
+                }
                 boolean playing = mediaPlayer.isPlaying();
                 updateSessionPlaybackState(
                     playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
                     clamped
                 );
-                MainActivity.dispatchNativeAudioEvent("time", clamped / 1000.0, currentDurationMs / 1000.0, playing);
+                MainActivity.dispatchNativeAudioEvent(
+                    playing ? "playing" : "time",
+                    clamped / 1000.0,
+                    currentDurationMs / 1000.0,
+                    playing,
+                    activePlaySeq
+                );
             } catch (Exception ignored) {
             }
         }
@@ -500,6 +548,7 @@ public class NativeAudioService extends Service {
 
     private void stopInternal() {
         handler.removeCallbacks(positionTicker);
+        handler.removeCallbacks(completionIdleTimeout);
         prepared = false;
         externalEngine = false;
         externalPlaying = false;
@@ -809,6 +858,7 @@ public class NativeAudioService extends Service {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(positionTicker);
+        handler.removeCallbacks(completionIdleTimeout);
         isForeground = false;
         releaseMediaPlayer();
         releaseWakeLock();
