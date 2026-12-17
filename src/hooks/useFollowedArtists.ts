@@ -33,6 +33,34 @@ function commit(next: FollowedArtist[]) {
   listeners.forEach((l) => l());
 }
 
+export function getFollowedArtistsSnapshot(): FollowedArtist[] {
+  return [...snapshot];
+}
+
+export function mergeFollowedArtists(incoming: unknown): void {
+  if (!Array.isArray(incoming)) return;
+  const seen = new Set(snapshot.map((a) => a.id));
+  const merged = [...snapshot];
+  let grew = false;
+  for (const item of incoming) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<FollowedArtist>;
+    if (typeof raw.id !== 'string' || !raw.id || typeof raw.name !== 'string' || !raw.name) continue;
+    if (!seen.has(raw.id)) {
+      seen.add(raw.id);
+      merged.push({
+        id: raw.id,
+        name: raw.name,
+        ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl ? { artworkUrl: raw.artworkUrl } : {}),
+      });
+      grew = true;
+    }
+  }
+  if (grew) {
+    commit(merged);
+  }
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   const onStorage = (e: StorageEvent) => {

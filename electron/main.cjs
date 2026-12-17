@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, screen, shell, session } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, safeStorage, screen, shell, session } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -388,9 +388,10 @@ function openOAuthWindow(provider, url) {
       const u = new URL(target);
       const providerError = u.searchParams.get('error');
       const token = u.searchParams.get('token') || undefined;
+      const refreshToken = u.searchParams.get('refresh') || undefined;
       if (u.pathname === '/social/callback') {
         result = token && !providerError
-          ? { type: 'success', provider, token }
+          ? { type: 'success', provider, token, ...(refreshToken ? { refreshToken } : {}) }
           : { type: 'error', provider, error: providerError || 'Discord sign-in was cancelled.' };
         return;
       }
@@ -503,13 +504,12 @@ app.whenReady().then(async () => {
   }
   await createWindow();
 
-  // Automatically detect Discord running in the background and broadcast Rich Presence
+  // Discord Desktop Rich Presence manager stays disabled until user signs in and setting allows it
   discordIpc = new DiscordIpcManager((status) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('yuma:discord-status', status);
     }
   });
-  discordIpc.start();
 
   // If no local DISCORD_CLIENT_ID is set, fetch the public Discord Application ID from f00lish.xyz Worker
   if (!process.env.DISCORD_CLIENT_ID) {
@@ -726,6 +726,133 @@ async function downloadAndInstallUpdate() {
       return { connected: false, running: false, reason: 'Discord IPC not initialized' };
     }
     return discordIpc.getStatus();
+  });
+
+  ipcMain.handle('yuma:discord-set-enabled', (_evt, enabled) => {
+    if (!discordIpc) return { connected: false, running: false, reason: 'Discord IPC not initialized' };
+    return discordIpc.setEnabled(Boolean(enabled));
+  });
+
+  ipcMain.handle('yuma:discord-connect', () => {
+    if (!discordIpc) return { connected: false, running: false, reason: 'Discord IPC not initialized' };
+    return discordIpc.connect();
+  });
+
+  ipcMain.handle('yuma:discord-disconnect', () => {
+    if (!discordIpc) return { connected: false, running: false, reason: 'Discord IPC not initialized' };
+    return discordIpc.disconnect();
+  });
+
+  const getVaultFilePath = () => path.join(app.getPath('userData'), 'discord-auth.vault');
+
+  ipcMain.handle('yuma:auth-backend', () => (safeStorage.isEncryptionAvailable() ? 'safeStorage' : 'unavailable'));
+
+  ipcMain.handle('yuma:auth-get', () => {
+    try {
+      const vaultFile = getVaultFilePath();
+      if (!fs.existsSync(vaultFile) || !safeStorage.isEncryptionAvailable()) return null;
+      const encryptedBuf = fs.readFileSync(vaultFile);
+      return safeStorage.decryptString(encryptedBuf);
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('yuma:auth-set', (_evt, jsonStr) => {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) {
+        return { ok: false, backend: 'unavailable' };
+      }
+      const vaultFile = getVaultFilePath();
+      fs.mkdirSync(path.dirname(vaultFile), { recursive: true });
+      const encryptedBuf = safeStorage.encryptString(String(jsonStr || ''));
+      fs.writeFileSync(vaultFile, encryptedBuf, { mode: 0o600 });
+      return { ok: true, backend: 'safeStorage' };
+    } catch {
+      return { ok: false, backend: 'unavailable' };
+    }
+  });
+
+  ipcMain.handle('yuma:auth-clear', () => {
+    try {
+      const vaultFile = getVaultFilePath();
+      if (fs.existsSync(vaultFile)) fs.unlinkSync(vaultFile);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  const makeThumbIcon = (kind) => {
+    const size = 16;
+    const buf = Buffer.alloc(size * size * 4, 0);
+    const setPx = (x, y) => {
+      if (x < 0 || x >= size || y < 0 || y >= size) return;
+      const i = (y * size + x) * 4;
+      buf[i] = 255; buf[i + 1] = 255; buf[i + 2] = 255; buf[i + 3] = 255; // BGRA white
+    };
+    if (kind === 'prev') {
+      for (let y = 3; y <= 12; y++) { setPx(3, y); setPx(4, y); }
+      for (let y = 3; y <= 12; y++) {
+        const span = Math.round(6 * (1 - Math.abs(y - 7.5) / 5));
+        for (let dx = 0; dx <= span; dx++) setPx(12 - dx, y);
+      }
+    } else if (kind === 'next') {
+      for (let y = 3; y <= 12; y++) { setPx(11, y); setPx(12, y); }
+      for (let y = 3; y <= 12; y++) {
+        const span = Math.round(6 * (1 - Math.abs(y - 7.5) / 5));
+        for (let dx = 0; dx <= span; dx++) setPx(3 + dx, y);
+      }
+    } else if (kind === 'play') {
+      for (let y = 2; y <= 13; y++) {
+        const span = Math.round(8 * (1 - Math.abs(y - 7.5) / 6));
+        for (let dx = 0; dx <= span; dx++) setPx(4 + dx, y);
+      }
+    } else if (kind === 'pause') {
+      for (let y = 3; y <= 12; y++) {
+        setPx(4, y); setPx(5, y); setPx(6, y);
+        setPx(9, y); setPx(10, y); setPx(11, y);
+      }
+    }
+    return nativeImage.createFromBitmap(buf, { width: size, height: size });
+  };
+  const thumbIcons = process.platform === 'win32'
+    ? {
+        prev: makeThumbIcon('prev'),
+        play: makeThumbIcon('play'),
+        pause: makeThumbIcon('pause'),
+        next: makeThumbIcon('next'),
+      }
+    : null;
+
+  ipcMain.on('yuma:thumbar-update', (_evt, state) => {
+    if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed() || !thumbIcons) return;
+    try {
+      if (!state || !state.hasTrack) {
+        mainWindow.setThumbarButtons([]);
+        return;
+      }
+      const isPlaying = Boolean(state.isPlaying);
+      mainWindow.setThumbarButtons([
+        {
+          tooltip: 'Previous Track',
+          icon: thumbIcons.prev,
+          click: () => mainWindow?.webContents.send('yuma:media-key', 'prev'),
+        },
+        {
+          tooltip: isPlaying ? 'Pause' : 'Play',
+          icon: isPlaying ? thumbIcons.pause : thumbIcons.play,
+          click: () => mainWindow?.webContents.send('yuma:media-key', 'play-pause'),
+        },
+        {
+          tooltip: 'Next Track',
+          icon: thumbIcons.next,
+          click: () => mainWindow?.webContents.send('yuma:media-key', 'next'),
+        },
+      ]);
+    } catch {
+      // ignore thumbar error
+    }
   });
 });
 

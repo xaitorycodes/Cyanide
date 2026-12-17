@@ -24,15 +24,14 @@ import java.lang.ref.WeakReference;
 /**
  * Main Capacitor Activity for Cyanide.
  *
- * Background playback architecture:
- * - @capgo/capacitor-media-session runs the single foreground MediaSessionService
- *   (foregroundServiceType="mediaPlayback") with lock-screen & notification controls.
- * - MainActivity holds a PARTIAL_WAKE_LOCK while playing, pauses cleanly on
- *   ACTION_AUDIO_BECOMING_NOISY (headphone/Bluetooth unplug), keeps WebView timers
- *   and visibility active across onPause/onStop while playing, and requests
- *   POST_NOTIFICATIONS on Android 13+ so the media notification is visible.
- * - AudioFocus is intentionally left to Chromium's WebView media renderer so nothing
- *   steals focus away from active playback.
+ * Background playback & vault architecture:
+ * - NativeAudioService is the single authoritative mediaPlayback Foreground Service &
+ *   MediaSessionCompat (lock-screen, notification shade, and Bluetooth controls).
+ * - SecureAuthVault encrypts Discord session credentials in SharedPreferences using
+ *   AndroidKeyStore AES-256-GCM.
+ * - Direct audio streams run inside NativeAudioService via MediaPlayer; when falling
+ *   back to WebView playback, NativeAudioService mirrors MediaSession state without
+ *   competing for AudioFocus.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -186,9 +185,26 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public static void dispatchNativeSeek(double positionSec) {
+        MainActivity activity = activeInstance.get();
+        if (activity == null || activity.isFinishing()) return;
+        activity.runOnUiThread(() -> {
+            WebView webView = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+            if (webView != null) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cyanide:native-audio-seek', { detail: " + positionSec + " }));",
+                    null
+                );
+            }
+        });
+    }
+
     private void sendToNativeAudio(Intent intent) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && NativeAudioService.ACTION_PLAY_URL.equals(intent.getAction())) {
+            String action = intent.getAction();
+            boolean needsForeground = NativeAudioService.ACTION_PLAY_URL.equals(action)
+                || (NativeAudioService.ACTION_SYNC_EXTERNAL.equals(action) && intent.getBooleanExtra("playing", false));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && needsForeground) {
                 startForegroundService(intent);
             } else {
                 startService(intent);
@@ -277,6 +293,69 @@ public class MainActivity extends BridgeActivity {
                 i.setAction(NativeAudioService.ACTION_STOP);
                 sendToNativeAudio(i);
             });
+        }
+
+        @JavascriptInterface
+        public void syncExternalMediaSession(
+            boolean playing,
+            String title,
+            String artist,
+            String album,
+            String artworkUrl,
+            double positionSec,
+            double durationSec,
+            boolean liked,
+            String repeatMode
+        ) {
+            audioPlaying = playing;
+            runOnUiThread(() -> {
+                if (playing) {
+                    acquirePlaybackResources();
+                } else {
+                    releasePlaybackResources();
+                }
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_SYNC_EXTERNAL);
+                i.putExtra("playing", playing);
+                i.putExtra("title", title);
+                i.putExtra("artist", artist);
+                i.putExtra("album", album);
+                i.putExtra("artworkUrl", artworkUrl);
+                i.putExtra("positionSec", positionSec);
+                i.putExtra("durationSec", durationSec);
+                i.putExtra("liked", liked);
+                i.putExtra("repeatMode", repeatMode);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void updateNativeMetadata(boolean liked, String repeatMode, String title, String artist, String album) {
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_UPDATE_META);
+                i.putExtra("liked", liked);
+                i.putExtra("repeatMode", repeatMode);
+                if (title != null) i.putExtra("title", title);
+                if (artist != null) i.putExtra("artist", artist);
+                if (album != null) i.putExtra("album", album);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean setSecureAuth(String json) {
+            return SecureAuthVault.save(getApplicationContext(), json);
+        }
+
+        @JavascriptInterface
+        public String getSecureAuth() {
+            return SecureAuthVault.read(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public boolean clearSecureAuth() {
+            return SecureAuthVault.clear(getApplicationContext());
         }
     }
 }

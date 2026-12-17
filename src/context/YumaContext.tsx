@@ -1,5 +1,6 @@
 import { createSilentWavUrl } from '../utils/silentAudio';
-import { isNativeApp, setNativeMediaHandlers, updateNativeMediaSession } from '../platform/native';
+import { isNativeApp, setNativeMediaHandlers, stopNativeMediaSession, updateNativeMediaSession } from '../platform/native';
+import { getFollowedArtistsSnapshot, mergeFollowedArtists } from '../hooks/useFollowedArtists';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import { DEFAULT_EQ_PRESETS, INITIAL_PLAYLISTS, INITIAL_TRACKS, SOUND_PROFILES } from '../data/catalog';
@@ -91,6 +92,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   skipSilence: false,
   aiContentFilterEnabled: false,
   autoScrobbleEnabled: true,
+  discordRpcEnabled: true,
   discordPresenceEnabled: true,
 };
 
@@ -223,6 +225,7 @@ interface YumaContextValue {
   playQueue: (list: Track[], startIndex?: number) => void;
   playTrackWithRadio: (track: Track) => void;
   togglePlayPause: () => void;
+  stopPlayback: () => void;
   nextTrack: () => void;
   prevTrack: () => void;
   seekTo: (sec: number) => void;
@@ -255,7 +258,7 @@ interface YumaContextValue {
   importBackupJson: (raw: string) => boolean;
   resetAllData: () => void;
   exportCloudState: () => Record<string, unknown>;
-  importCloudState: (snapshot: Record<string, unknown>) => void;
+  importCloudState: (snapshot: Record<string, unknown>, opts?: { preserveLocalPrefs?: boolean }) => void;
 }
 
 const YumaContext = createContext<YumaContextValue | null>(null);
@@ -705,7 +708,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const bridge = window.yumaDesktop;
     if (!bridge?.updateDiscordPresence) return;
 
-    if (!appearance.discordPresenceEnabled || !currentTrack) {
+    if (!appearance.discordRpcEnabled || !appearance.discordPresenceEnabled || !currentTrack) {
       void bridge.updateDiscordPresence(null).catch(() => {});
       return;
     }
@@ -722,6 +725,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
       .catch(() => {});
   }, [
+    appearance.discordRpcEnabled,
     appearance.discordPresenceEnabled,
     currentTrack?.id,
     currentTrack?.title,
@@ -1179,6 +1183,24 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [currentTrack, isPlaying, startTrackAt]);
 
+  const stopPlayback = useCallback(() => {
+    setIsPlaying(false);
+    audioEngine.pause();
+    void stopNativeMediaSession();
+    if (!isNativeApp() && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+    }
+    window.yumaDesktop?.updateThumbar?.({
+      hasTrack: Boolean(queueRef.current[currentIndexRef.current]),
+      isPlaying: false,
+    });
+    void window.yumaDesktop?.updateDiscordPresence?.(null).catch(() => {});
+  }, []);
+
   const syncExternalPosition = useCallback((sec: number) => {
     positionSecRef.current = sec;
     setPositionSec(sec);
@@ -1277,8 +1299,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [volume]);
 
   // Windows/macOS/Web media flyout & hardware media keys (System Media Transport Controls).
-  // On Android, native Capacitor MediaSession + BackgroundAudioService handle this instead
-  // (running a second <audio> element in Android WebView competes with the YouTube player).
+  // On Android, native NativeAudioService owns the single foreground MediaSessionCompat.
   const sessionKeeperRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     if (typeof window === 'undefined' || isNativeApp()) return;
@@ -1298,11 +1319,37 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isPlaying, currentTrack]);
 
   useEffect(() => {
-    if (isNativeApp() || !('mediaSession' in navigator) || !currentTrack) return;
-    const artworkList = currentTrack.artworkUrl
+    return () => {
+      try {
+        sessionKeeperRef.current?.pause();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isNativeApp() || !('mediaSession' in navigator)) return;
+    if (!currentTrack) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const inferArtworkMime = (url: string): string | undefined => {
+      try {
+        const pathname = new URL(url, window.location.origin).pathname.toLowerCase();
+        if (pathname.endsWith('.webp')) return 'image/webp';
+        if (pathname.endsWith('.png')) return 'image/png';
+        if (pathname.endsWith('.jpg') || pathname.endsWith('.jpeg')) return 'image/jpeg';
+      } catch {
+        // ignore
+      }
+      return undefined;
+    };
+    const artMime = currentTrack.artworkUrl ? inferArtworkMime(currentTrack.artworkUrl) : undefined;
+    const artworkList: MediaImage[] = currentTrack.artworkUrl
       ? [
-          { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
-          { src: currentTrack.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
+          { src: currentTrack.artworkUrl, sizes: '512x512', ...(artMime ? { type: artMime } : {}) },
+          { src: currentTrack.artworkUrl, sizes: '256x256', ...(artMime ? { type: artMime } : {}) },
         ]
       : [{ src: new URL(`${import.meta.env.BASE_URL}cyanide-icon.png`, window.location.origin).href, sizes: '512x512', type: 'image/png' }];
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -1334,7 +1381,25 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     set('seekto', (d) => {
       if (typeof d.seekTime === 'number') seekTo(d.seekTime);
     });
-  }, [currentTrack, isPlaying, togglePlayPause, nextTrack, prevTrack, seekTo]);
+    set('seekbackward', (d) => {
+      const offset = typeof d.seekOffset === 'number' && d.seekOffset > 0 ? d.seekOffset : 10;
+      seekTo(Math.max(0, positionSecRef.current - offset));
+    });
+    set('seekforward', (d) => {
+      const offset = typeof d.seekOffset === 'number' && d.seekOffset > 0 ? d.seekOffset : 10;
+      const limit = queueRef.current[currentIndexRef.current]?.durationSec || Infinity;
+      seekTo(Math.min(limit, positionSecRef.current + offset));
+    });
+    set('stop', () => stopPlayback());
+  }, [currentTrack, isPlaying, togglePlayPause, nextTrack, prevTrack, seekTo, stopPlayback]);
+
+  // Windows taskbar thumbnail toolbar buttons (Prev / Play-Pause / Next)
+  useEffect(() => {
+    window.yumaDesktop?.updateThumbar?.({
+      hasTrack: Boolean(currentTrack),
+      isPlaying,
+    });
+  }, [currentTrack, isPlaying]);
 
   // Keep the flyout's timeline in sync (throttled to whole seconds)
   const positionWholeSec = Math.floor(positionSec);
@@ -1358,9 +1423,13 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.yumaDesktop?.setMiniMode?.(miniWindowMode);
   }, [miniWindowMode]);
 
-  // Android: media notification + lock screen controls (also keeps playback alive in the background)
+  // Android: single authoritative notification + lock screen controls (stops cleanly when queue cleared)
   useEffect(() => {
-    if (!isNativeApp() || !currentTrack) return;
+    if (!isNativeApp()) return;
+    if (!currentTrack) {
+      void stopNativeMediaSession();
+      return;
+    }
     void updateNativeMediaSession({
       title: currentTrack.title,
       artist: currentTrack.artist,
@@ -1369,11 +1438,21 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       playing: isPlaying,
       positionSec: positionSecRef.current,
       durationSec: currentTrack.durationSec,
+      liked: likedTrackIds.includes(currentTrack.id),
+      repeatMode,
     });
-  }, [currentTrack, isPlaying, externalSeekRequest?.seq]);
+  }, [currentTrack, isPlaying, externalSeekRequest?.seq, likedTrackIds, repeatMode]);
 
-  const nativeHandlersRef = useRef({ togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying });
-  nativeHandlersRef.current = { togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying };
+  const nativeHandlersRef = useRef({
+    togglePlayPause: () => {},
+    nextTrack: () => {},
+    prevTrack: () => {},
+    seekTo: (_sec: number) => {},
+    stopPlayback: () => {},
+    toggleCurrentLike: () => {},
+    cycleRepeat: () => {},
+    isPlaying: false,
+  });
   useEffect(() => {
     if (!isNativeApp()) return;
     void setNativeMediaHandlers({
@@ -1386,6 +1465,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       next: () => nativeHandlersRef.current.nextTrack(),
       prev: () => nativeHandlersRef.current.prevTrack(),
       seek: (sec) => nativeHandlersRef.current.seekTo(sec),
+      stop: () => nativeHandlersRef.current.stopPlayback(),
+      toggleLike: () => nativeHandlersRef.current.toggleCurrentLike(),
+      cycleRepeat: () => nativeHandlersRef.current.cycleRepeat(),
     });
   }, []);
 
@@ -1878,19 +1960,21 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .slice(0, 800)
       .map((t) => ({ ...t, lyrics: undefined, lrcLyrics: undefined }));
     return {
-      v: 1,
+      v: 2,
       likedTrackIds,
       playlists,
       history: history.slice(0, 400),
+      scrobbles: scrobbles.slice(0, 500),
+      followedArtists: getFollowedArtistsSnapshot(),
       searchHistory: searchHistory.slice(0, 40),
       appearance,
       audioLab,
       tracks: compactTracks,
     };
-  }, [likedTrackIds, playlists, history, searchHistory, appearance, audioLab, allTracks]);
+  }, [likedTrackIds, playlists, history, scrobbles, searchHistory, appearance, audioLab, allTracks]);
 
   const importCloudState = useCallback(
-    (snapshot: Record<string, unknown>) => {
+    (snapshot: Record<string, unknown>, opts?: { preserveLocalPrefs?: boolean }) => {
       if (!snapshot || typeof snapshot !== 'object') return;
       if (Array.isArray(snapshot.tracks) && snapshot.tracks.length > 0) {
         registerLiveTracks(snapshot.tracks as Track[]);
@@ -1925,22 +2009,111 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return merged.sort((a, b) => b.playedAt - a.playedAt).slice(0, 500);
         });
       }
+      if (Array.isArray(snapshot.scrobbles)) {
+        const incomingScrobbles = snapshot.scrobbles as ScrobbleEntry[];
+        setScrobbles((prev) => {
+          const seen = new Set(prev.map((s) => s.id));
+          const merged = [...prev];
+          for (const s of incomingScrobbles) {
+            if (!s?.id || !s?.trackId || !s?.scrobbledAt) continue;
+            if (!seen.has(s.id)) {
+              seen.add(s.id);
+              merged.push(s);
+            }
+          }
+          return merged.sort((a, b) => b.scrobbledAt - a.scrobbledAt).slice(0, 500);
+        });
+      }
+      if (snapshot.followedArtists) {
+        mergeFollowedArtists(snapshot.followedArtists);
+      }
       if (Array.isArray(snapshot.searchHistory)) {
         const incomingSearch = snapshot.searchHistory.filter((q): q is string => typeof q === 'string');
         setSearchHistory((prev) => Array.from(new Set([...prev, ...incomingSearch])).slice(0, 40));
       }
       if (snapshot.appearance && typeof snapshot.appearance === 'object') {
-        setAppearance((prev) => ({ ...prev, ...(snapshot.appearance as Partial<AppearanceSettings>) }));
+        const hasLocalAppearance = opts?.preserveLocalPrefs && Boolean(window.localStorage.getItem(STORAGE_KEYS.APPEARANCE));
+        if (!hasLocalAppearance) {
+          setAppearance((prev) => ({ ...prev, ...(snapshot.appearance as Partial<AppearanceSettings>) }));
+        }
       }
       if (snapshot.audioLab && typeof snapshot.audioLab === 'object') {
-        setAudioLab((prev) => ({ ...prev, ...(snapshot.audioLab as Partial<AudioLabSettings>) }));
+        const hasLocalAudioLab = opts?.preserveLocalPrefs && Boolean(window.localStorage.getItem(STORAGE_KEYS.AUDIOLAB));
+        if (!hasLocalAudioLab) {
+          setAudioLab((prev) => ({ ...prev, ...(snapshot.audioLab as Partial<AudioLabSettings>) }));
+        }
       }
     },
     [registerLiveTracks],
   );
 
+  // Local disk backup for desktop / Android so WebView origin resets or updates never lose user data
+  const hasLocalBackend =
+    typeof window !== 'undefined' &&
+    (Boolean(window.yumaDesktop) || isNativeApp() || window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+  const localStateHydratedRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasLocalBackend) {
+      localStateHydratedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/local/user-state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { state?: Record<string, unknown> | null } | null) => {
+        if (cancelled) return;
+        if (data?.state && typeof data.state === 'object') {
+          importCloudState(data.state, { preserveLocalPrefs: true });
+        }
+        localStateHydratedRef.current = true;
+      })
+      .catch(() => {
+        localStateHydratedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasLocalBackend, importCloudState]);
+
+  useEffect(() => {
+    if (!hasLocalBackend || !localStateHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      const payload = exportCloudState();
+      void fetch('/api/local/user-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: payload }),
+      }).catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [hasLocalBackend, likedTrackIds, playlists, history, scrobbles, searchHistory, appearance, audioLab, exportCloudState]);
+
+  useEffect(() => {
+    nativeHandlersRef.current = {
+      togglePlayPause,
+      nextTrack,
+      prevTrack,
+      seekTo,
+      stopPlayback,
+      toggleCurrentLike: () => {
+        const cur = queueRef.current[currentIndexRef.current];
+        if (cur) toggleLike(cur.id);
+      },
+      cycleRepeat,
+      isPlaying,
+    };
+  }, [togglePlayPause, nextTrack, prevTrack, seekTo, stopPlayback, toggleLike, cycleRepeat, isPlaying]);
+
   const resetAllData = useCallback(() => {
     Object.values(STORAGE_KEYS).forEach((k) => window.localStorage.removeItem(k));
+    if (hasLocalBackend) {
+      void fetch('/api/local/user-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: {} }),
+      }).catch(() => {});
+    }
     setPlaylists(INITIAL_PLAYLISTS);
     setLikedTrackIds([]);
     setDownloadedTrackIds([]);
@@ -1957,7 +2130,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCurrentIndex(0);
     setIsPlaying(false);
     showToast('Local library restored to factory state');
-  }, [showToast]);
+  }, [hasLocalBackend, showToast]);
 
   // Auto-fetch duration-matched synced lyrics whenever the active track or its real YouTube duration updates
   useEffect(() => {
@@ -2139,6 +2312,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     playQueue,
     playTrackWithRadio,
     togglePlayPause,
+    stopPlayback,
     nextTrack,
     prevTrack,
     seekTo,

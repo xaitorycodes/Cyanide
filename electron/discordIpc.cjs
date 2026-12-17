@@ -52,10 +52,11 @@ class DiscordIpcManager {
     this.pollTimer = null;
     this.recvBuffer = Buffer.alloc(0);
     this.overrideClientId = '';
+    this.enabled = false;
     this.status = {
       connected: false,
       running: false,
-      reason: 'Waiting for Discord Desktop in the background',
+      reason: 'Discord integration paused (waiting for sign-in / settings)',
     };
   }
 
@@ -92,23 +93,60 @@ class DiscordIpcManager {
     }
   }
 
+  setEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (this.enabled === next) {
+      if (next && !this.pollTimer) this.start();
+      return this.getStatus();
+    }
+    this.enabled = next;
+    if (!next) {
+      this.lastActivity = null;
+      this.stop('Discord Desktop integration disabled in Settings');
+    } else {
+      this.start();
+    }
+    return this.getStatus();
+  }
+
+  connect() {
+    this.enabled = true;
+    this.start();
+    this.tryConnect();
+    return this.getStatus();
+  }
+
+  disconnect() {
+    this.enabled = false;
+    this.lastActivity = null;
+    this.stop('Disconnected from Discord Desktop');
+    return this.getStatus();
+  }
+
   start() {
-    if (this.pollTimer) return;
+    if (!this.enabled || this.pollTimer) return;
     this.tryConnect();
     this.pollTimer = setInterval(() => {
-      if (!this.connected && !this.connecting) {
+      if (this.enabled && !this.connected && !this.connecting) {
         this.tryConnect();
       }
     }, 5_000);
   }
 
-  stop() {
+  stop(reason) {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
     this.clearActivity();
     this.destroySocket();
+    if (reason) {
+      this.emitStatus({
+        connected: false,
+        running: false,
+        reason,
+      });
+    }
   }
 
   destroySocket() {
@@ -128,6 +166,7 @@ class DiscordIpcManager {
   }
 
   tryConnect() {
+    if (!this.enabled) return;
     const clientId = this.getClientId();
     if (!clientId) {
       this.emitStatus({
@@ -174,11 +213,13 @@ class DiscordIpcManager {
         sock.on('data', (chunk) => this.handleData(chunk));
         sock.on('close', () => {
           this.destroySocket();
-          this.emitStatus({
-            connected: false,
-            running: false,
-            reason: 'Discord closed — waiting to reconnect automatically',
-          });
+          if (this.enabled) {
+            this.emitStatus({
+              connected: false,
+              running: false,
+              reason: 'Discord closed — waiting to reconnect automatically',
+            });
+          }
         });
         sock.on('error', () => {
           this.destroySocket();
@@ -253,7 +294,15 @@ class DiscordIpcManager {
   }
 
   setActivity(payload) {
-    this.lastActivity = payload || null;
+    if (!this.enabled) {
+      return { ok: false, disabled: true };
+    }
+    if (!payload || !payload.title) {
+      this.lastActivity = null;
+      if (this.connected) this.clearActivity();
+      return { ok: true };
+    }
+    this.lastActivity = payload;
     if (!this.connected) {
       if (!this.connecting) this.tryConnect();
       return { ok: false, queued: true };
@@ -293,10 +342,13 @@ class DiscordIpcManager {
     const artist = payload.artist || 'Unknown Artist';
     const activity = {
       type: 2, // Listening to
-      // Show "Listening to <artist>" in the member list instead of the app name
-      status_display_type: 1, // 0 = app name, 1 = state, 2 = details
+      // Show "Listening to <song name>" (details) with "by <artist>"
+      status_display_type: 2, // 0 = app name, 1 = state, 2 = details
       details: clampDiscordText(payload.isPlaying ? payload.title : `${payload.title} (paused)`, 'Cyanide'),
-      state: clampDiscordText(artist, 'Unknown Artist'),
+      state: clampDiscordText(`by ${artist}`, 'by Unknown Artist'),
+      buttons: [
+        { label: 'Open Cyanide', url: 'https://f00lish.xyz/cyanide/' },
+      ],
       instance: false,
     };
 

@@ -17,6 +17,14 @@ contextBridge.exposeInMainWorld('yumaDesktop', {
     ipcRenderer.on('yuma:discord-status', handler);
     return () => ipcRenderer.removeListener('yuma:discord-status', handler);
   },
+  setDiscordEnabled: (enabled) => ipcRenderer.invoke('yuma:discord-set-enabled', Boolean(enabled)),
+  connectDiscord: () => ipcRenderer.invoke('yuma:discord-connect'),
+  disconnectDiscord: () => ipcRenderer.invoke('yuma:discord-disconnect'),
+  getSecureAuth: () => ipcRenderer.invoke('yuma:auth-get'),
+  setSecureAuth: (json) => ipcRenderer.invoke('yuma:auth-set', String(json || '')),
+  clearSecureAuth: () => ipcRenderer.invoke('yuma:auth-clear'),
+  getSecureAuthBackend: () => ipcRenderer.invoke('yuma:auth-backend'),
+  updateThumbar: (state) => ipcRenderer.send('yuma:thumbar-update', state),
   applyDesktopDsp: (settings) => ipcRenderer.send('yuma:dsp-update', settings),
   setMiniMode: (enabled) => ipcRenderer.send('yuma:mini-mode', Boolean(enabled)),
   onMiniModeChanged: (callback) => {

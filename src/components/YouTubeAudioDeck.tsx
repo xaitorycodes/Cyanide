@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useYuma } from '../context/YumaContext';
-import { isNativeApp, setNativeServiceOwnsMediaSession } from '../platform/native';
+import { isNativeApp, LOCAL_SERVER, setNativeServiceOwnsMediaSession } from '../platform/native';
 
 interface CyanideAndroidNativePlayer {
   playNativeAudio?: (
@@ -180,10 +180,25 @@ export const YouTubeAudioDeck: React.FC = () => {
   // fall back to YouTube IFrame only if direct stream resolution fails for a specific video.
   const [nativeStreamMode, setNativeStreamMode] = useState<'idle' | 'resolving' | 'native' | 'iframe'>('idle');
   const nativeStreamVideoRef = useRef<string | null>(null);
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const pendingNativeTrackRef = useRef<{
+    key: string;
+    proxyUrl: string;
+    title: string;
+    artist: string;
+    album: string;
+    artworkUrl: string;
+    durationSec: number;
+  } | null>(null);
+  const nativeStartedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const bridge = getNativePlayerBridge();
-    if (!bridge || !videoId || !currentTrack) {
+    const track = currentTrackRef.current;
+    if (!bridge || !videoId || !track) {
+      pendingNativeTrackRef.current = null;
+      nativeStartedKeyRef.current = null;
       setNativeStreamMode('idle');
       setNativeServiceOwnsMediaSession(false);
       bridge?.stopNativeAudio?.();
@@ -191,7 +206,10 @@ export const YouTubeAudioDeck: React.FC = () => {
     }
 
     let cancelled = false;
+    const trackKey = `${track.id}:${videoId}`;
     nativeStreamVideoRef.current = videoId;
+    pendingNativeTrackRef.current = null;
+    nativeStartedKeyRef.current = null;
     setNativeStreamMode('resolving');
 
     // Pause any fallback iframe while resolving native stream
@@ -205,17 +223,30 @@ export const YouTubeAudioDeck: React.FC = () => {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { url?: string; durationSec?: number } | null) => {
         if (cancelled) return;
+        const latestTrack = currentTrackRef.current ?? track;
         if (data?.url) {
+          const proxyUrl = `${LOCAL_SERVER}/api/youtube/audio-proxy/${encodeURIComponent(videoId)}`;
+          const durSec = data.durationSec || latestTrack.durationSec || 0;
+          pendingNativeTrackRef.current = {
+            key: trackKey,
+            proxyUrl,
+            title: latestTrack.title,
+            artist: latestTrack.artist,
+            album: latestTrack.album || '',
+            artworkUrl: latestTrack.artworkUrl || '',
+            durationSec: durSec,
+          };
           setNativeStreamMode('native');
           setNativeServiceOwnsMediaSession(true);
           if (isPlayingRef.current) {
+            nativeStartedKeyRef.current = trackKey;
             bridge.playNativeAudio?.(
-              data.url,
-              currentTrack.title,
-              currentTrack.artist,
-              currentTrack.album || '',
-              currentTrack.artworkUrl || '',
-              data.durationSec || currentTrack.durationSec || 0,
+              proxyUrl,
+              latestTrack.title,
+              latestTrack.artist,
+              latestTrack.album || '',
+              latestTrack.artworkUrl || '',
+              durSec,
             );
           }
         } else {
@@ -266,8 +297,24 @@ export const YouTubeAudioDeck: React.FC = () => {
   useEffect(() => {
     const bridge = getNativePlayerBridge();
     if (!bridge || nativeStreamMode !== 'native') return;
-    if (isPlaying) bridge.resumeNativeAudio?.();
-    else bridge.pauseNativeAudio?.();
+    if (isPlaying) {
+      const pending = pendingNativeTrackRef.current;
+      if (pending && nativeStartedKeyRef.current !== pending.key) {
+        nativeStartedKeyRef.current = pending.key;
+        bridge.playNativeAudio?.(
+          pending.proxyUrl,
+          pending.title,
+          pending.artist,
+          pending.album,
+          pending.artworkUrl,
+          pending.durationSec,
+        );
+      } else {
+        bridge.resumeNativeAudio?.();
+      }
+    } else {
+      bridge.pauseNativeAudio?.();
+    }
   }, [isPlaying, nativeStreamMode]);
 
   useEffect(() => {
@@ -283,6 +330,8 @@ export const YouTubeAudioDeck: React.FC = () => {
   }, [externalSeekRequest, nativeStreamMode]);
 
   const useIframe = !isNativeApp() || nativeStreamMode === 'iframe';
+  const useIframeRef = useRef(useIframe);
+  useIframeRef.current = useIframe;
 
   // Fetch SponsorBlock non-music intro segment if enabled
   useEffect(() => {
@@ -422,7 +471,7 @@ export const YouTubeAudioDeck: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [videoId]);
+  }, [videoId, useIframe]);
 
   // Load new videoId or stop when switching away from YouTube track
   useEffect(() => {
@@ -447,7 +496,7 @@ export const YouTubeAudioDeck: React.FC = () => {
         p.cueVideoById(videoId, 0);
       }
     }
-  }, [videoId, isPlaying]);
+  }, [videoId, isPlaying, useIframe]);
 
   // Sync play/pause
   useEffect(() => {
@@ -459,7 +508,7 @@ export const YouTubeAudioDeck: React.FC = () => {
       onPlayingChangeRef.current(false);
       p.pauseVideo();
     }
-  }, [isPlaying, videoId]);
+  }, [isPlaying, videoId, useIframe]);
 
   // Sync volume & mute
   useEffect(() => {
@@ -489,7 +538,7 @@ export const YouTubeAudioDeck: React.FC = () => {
     } catch {
       // ignore transient iframe errors
     }
-  }, [externalSeekRequest, videoId]);
+  }, [externalSeekRequest, videoId, useIframe]);
 
   // High-precision 80ms position polling while actively playing (for tight Apple Music lyric sync)
   useEffect(() => {
@@ -532,11 +581,12 @@ export const YouTubeAudioDeck: React.FC = () => {
       }
     }, 80);
     return () => window.clearInterval(id);
-  }, [videoId, isPlaying, syncExternalPosition]);
+  }, [videoId, isPlaying, useIframe, syncExternalPosition]);
 
   // Keep YouTube iframe playing when app is backgrounded or screen locks on mobile/desktop
   useEffect(() => {
     const resumeIfShouldPlay = () => {
+      if (!useIframeRef.current) return;
       const p = playerRef.current;
       const YT = window.YT;
       if (!p || !readyRef.current || !YT || !isPlayingRef.current) return;

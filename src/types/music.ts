@@ -182,6 +182,7 @@ export interface AppearanceSettings {
   skipSilence: boolean;
   aiContentFilterEnabled: boolean;
   autoScrobbleEnabled: boolean;
+  discordRpcEnabled: boolean;
   discordPresenceEnabled: boolean;
 }
 
@@ -235,6 +236,14 @@ export interface YumaDesktopBridge {
   updateDiscordPresence?: (payload: DiscordPresencePayload | null) => Promise<{ ok: boolean; queued?: boolean }>;
   getDiscordStatus?: () => Promise<DiscordDesktopStatus>;
   onDiscordStatus?: (callback: (status: DiscordDesktopStatus) => void) => () => void;
+  setDiscordEnabled?: (enabled: boolean) => Promise<DiscordDesktopStatus>;
+  connectDiscord?: () => Promise<DiscordDesktopStatus>;
+  disconnectDiscord?: () => Promise<DiscordDesktopStatus>;
+  getSecureAuth?: () => Promise<string | null>;
+  setSecureAuth?: (json: string) => Promise<{ ok: boolean; backend: string }>;
+  clearSecureAuth?: () => Promise<boolean>;
+  getSecureAuthBackend?: () => Promise<string>;
+  updateThumbar?: (state: { hasTrack: boolean; isPlaying: boolean }) => void;
   applyDesktopDsp?: (settings: AudioLabSettings) => void;
   onDesktopFft?: (callback: (bins: number[]) => void) => () => void;
   setMiniMode?: (enabled: boolean) => void;
@@ -262,6 +271,7 @@ export interface OAuthWindowResult {
   type: 'success' | 'error' | 'closed';
   provider?: 'google' | 'spotify' | 'discord';
   token?: string;
+  refreshToken?: string;
   error?: string;
 }
 

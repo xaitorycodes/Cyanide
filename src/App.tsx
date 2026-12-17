@@ -37,6 +37,7 @@ import { CatalogArt } from './components/CatalogViews';
 import { NowPlayingSidePanel } from './components/NowPlayingSidePanel';
 import { UpdateBanner } from './components/UpdateBanner';
 import { StartupSplash } from './components/StartupSplash';
+import { DiscordAuthGate } from './components/DiscordAuthGate';
 import { HomeScreen } from './screens/HomeScreen';
 import { SearchScreen } from './screens/SearchScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
@@ -558,15 +559,40 @@ const YumaDesktopShell: React.FC = () => {
   );
 };
 
+const AuthenticatedApp: React.FC = () => {
+  const { me, authChecked } = useSocial();
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen w-full bg-[#06070a] text-white flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 rounded-full border-2 border-white/15 border-t-cyan-300 animate-spin" />
+          <p className="text-xs font-medium text-white/50">Verifying Discord session…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return <DiscordAuthGate />;
+  }
+
+  return (
+    <>
+      {/* Kept outside the shell so switching to the mini player never interrupts playback */}
+      <YouTubeAudioDeck />
+      <YumaDesktopShell />
+    </>
+  );
+};
+
 export function App() {
   return (
     <YumaProvider>
       <SocialProvider>
         <CatalogNavProvider>
-          {/* Kept outside the shell so switching to the mini player never interrupts playback */}
-          <YouTubeAudioDeck />
           <StartupSplash />
-          <YumaDesktopShell />
+          <AuthenticatedApp />
         </CatalogNavProvider>
       </SocialProvider>
     </YumaProvider>

@@ -4,13 +4,19 @@ import {
   ChevronRight,
   CircleDashed,
   Download,
+  LogOut,
+  RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Unlink,
   Upload,
 } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
+import { useSocial } from '../context/SocialContext';
 import { SpotifyBlockedNote } from '../components/SpotifyBlockedNote';
-import { SpotifyLogo, YouTubeMusicLogo } from '../components/BrandIcons';
+import { DiscordLogo, SpotifyLogo, YouTubeMusicLogo } from '../components/BrandIcons';
+import { describeAuthBackend } from '../platform/secureAuthStore';
+import { isNativeApp } from '../platform/native';
 
 interface ToggleRowProps {
   title: string;
@@ -77,8 +83,26 @@ export const SettingsScreen: React.FC = () => {
     activeAccentColor,
     integrationsStatus,
   } = useYuma();
+  const {
+    me: socialMe,
+    authBackend,
+    signOut,
+    updateProfile,
+    syncNow,
+    syncing,
+    lastSyncedAt,
+  } = useSocial();
 
   const spotifyBlocked = Boolean(integrationsStatus.spotifyBlocked);
+  const isDesktop = Boolean(window.yumaDesktop);
+  const isMac = window.yumaDesktop?.platform === 'mac';
+  const platformSubtitle = isNativeApp()
+    ? 'Music player for Android'
+    : isMac
+      ? 'Music player for macOS'
+      : isDesktop
+        ? 'Music player for Windows'
+        : 'Web music player';
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -194,38 +218,6 @@ export const SettingsScreen: React.FC = () => {
         <Group title="Accounts" index={1}>
           {accountRow('google', 'YouTube', '#ff4e45')}
           {accountRow('spotify', 'Spotify', '#1ed760')}
-          <div className="flex items-center gap-4 px-5 py-3.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center font-display font-extrabold text-sm text-white shrink-0 bg-[#5865f2]">
-              D
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold text-white">Discord</p>
-              <p className="text-xs text-white/50 truncate">
-                {discordStatus
-                  ? discordStatus.connected
-                    ? `Showing what you play${discordStatus.username ? ` as ${discordStatus.username}` : ''}`
-                    : discordStatus.reason || 'Waiting for Discord'
-                  : 'Shows what you play in your Discord status'}
-              </p>
-            </div>
-            <span
-              className={`text-xs font-semibold flex items-center gap-1.5 shrink-0 ${
-                discordStatus?.connected ? 'text-emerald-300' : 'text-white/45'
-              }`}
-            >
-              {discordStatus?.connected ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Live
-                </>
-              ) : (
-                <>
-                  <CircleDashed className="w-3.5 h-3.5" />
-                  {appearance.discordPresenceEnabled ? 'On' : 'Off'}
-                </>
-              )}
-            </span>
-          </div>
           <button
             type="button"
             onClick={() => setSetupWizardOpen(true)}
@@ -234,6 +226,170 @@ export const SettingsScreen: React.FC = () => {
             Import playlists
             <ChevronRight className="w-4 h-4 text-white/40" />
           </button>
+        </Group>
+
+        <Group
+          title="Discord"
+          index={2}
+          footer="Discord sign-in is required to use Cyanide. Turning off Listening Status or Desktop Integration never signs you out."
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              {socialMe?.avatarUrl ? (
+                <img
+                  src={socialMe.avatarUrl}
+                  alt={socialMe.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-10 h-10 rounded-full object-cover ring-1 ring-white/15 shrink-0"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[#5865f2] text-white shrink-0">
+                  <DiscordLogo className="w-5 h-5" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-sm font-semibold text-white truncate">
+                    {socialMe?.displayName || 'Discord Account'}
+                  </p>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#5865f2]/25 text-indigo-200 border border-[#5865f2]/40">
+                    Required
+                  </span>
+                </div>
+                <p className="text-xs text-white/55 truncate mt-0.5">
+                  {socialMe ? `@${socialMe.username}` : 'Signed in'} · {describeAuthBackend(authBackend)}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="btn-ghost h-8 px-3 text-xs font-semibold text-red-300 hover:bg-red-500/10 flex items-center gap-1.5 shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign out
+            </button>
+          </div>
+
+          {isDesktop ? (
+            <>
+              <ToggleRow
+                title="Discord Desktop integration"
+                description="Connect to the local Discord Desktop app for Rich Presence. Turn off to stop all background connection attempts."
+                checked={appearance.discordRpcEnabled}
+                onChange={() => {
+                  const next = !appearance.discordRpcEnabled;
+                  updateAppearance({ discordRpcEnabled: next });
+                  void window.yumaDesktop?.setDiscordEnabled?.(next);
+                }}
+              />
+              <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-white">Desktop connection</span>
+                    <span
+                      className={`text-xs font-semibold flex items-center gap-1 ${
+                        !appearance.discordRpcEnabled
+                          ? 'text-white/40'
+                          : discordStatus?.connected
+                            ? 'text-emerald-300'
+                            : 'text-amber-300/80'
+                      }`}
+                    >
+                      {discordStatus?.connected ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Connected
+                        </>
+                      ) : (
+                        <>
+                          <CircleDashed className="w-3.5 h-3.5" />
+                          {appearance.discordRpcEnabled ? 'Offline' : 'Disabled'}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-white/50 truncate mt-0.5">
+                    {discordStatus?.connected
+                      ? `Connected to Discord${discordStatus.username ? ` as ${discordStatus.username}` : ''}`
+                      : discordStatus?.reason ||
+                        (appearance.discordRpcEnabled
+                          ? 'Waiting for local Discord Desktop client'
+                          : 'Discord Desktop integration is disabled')}
+                  </p>
+                </div>
+                {appearance.discordRpcEnabled && discordStatus?.connected ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateAppearance({ discordRpcEnabled: false });
+                      void window.yumaDesktop?.disconnectDiscord?.();
+                    }}
+                    className="btn-ghost h-8 px-3 text-xs font-semibold shrink-0"
+                  >
+                    Disconnect
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateAppearance({ discordRpcEnabled: true });
+                      void window.yumaDesktop?.connectDiscord?.();
+                    }}
+                    className="btn-ghost h-8 px-3 text-xs font-semibold shrink-0"
+                  >
+                    Connect
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex items-start gap-3 px-5 py-3.5">
+              <ShieldCheck className="w-4 h-4 text-white/45 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white">Discord Desktop Rich Presence</p>
+                <p className="text-xs text-white/50 mt-0.5 leading-relaxed">
+                  Discord profile &ldquo;Listening to [Song]&rdquo; RPC requires the Cyanide desktop app with Discord Desktop running, as Discord provides no local RPC interface on Android or Web. Listening Status below still updates your Cyanide profile across all devices.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <ToggleRow
+            title="Listening Status"
+            description="Optional — show &ldquo;Listening to [Song]&rdquo; on Discord (desktop) and your Cyanide profile. Turning this off never signs you out."
+            checked={appearance.discordPresenceEnabled}
+            onChange={() => {
+              const next = !appearance.discordPresenceEnabled;
+              updateAppearance({ discordPresenceEnabled: next });
+              if (socialMe) {
+                void updateProfile({ showListening: next });
+              }
+            }}
+          />
+
+          <div className="flex items-center justify-between gap-4 px-5 py-3.5">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">Cloud library &amp; history sync</p>
+              <p className="text-xs text-white/50 mt-0.5 truncate">
+                {lastSyncedAt
+                  ? `Last synced at ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : 'Synced across Windows, macOS, Android & Web'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={async () => {
+                const ok = await syncNow();
+                showToast(ok ? 'Library & history synced' : 'Sync unavailable right now');
+              }}
+              className="btn-ghost h-8 px-3 text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Syncing…' : 'Sync now'}
+            </button>
+          </div>
         </Group>
 
         <Group title="Appearance" index={2}>
@@ -300,12 +456,6 @@ export const SettingsScreen: React.FC = () => {
             checked={appearance.autoScrobbleEnabled}
             onChange={() => updateAppearance({ autoScrobbleEnabled: !appearance.autoScrobbleEnabled })}
           />
-          <ToggleRow
-            title="Discord & Listening status"
-            description="Broadcast what you're listening to on Discord (desktop) and your Cyanide profile across all devices. Sign in with Discord to cloud-sync playlists, likes, and history."
-            checked={appearance.discordPresenceEnabled}
-            onChange={() => updateAppearance({ discordPresenceEnabled: !appearance.discordPresenceEnabled })}
-          />
         </Group>
 
         <Group
@@ -332,12 +482,12 @@ export const SettingsScreen: React.FC = () => {
           )}
         </Group>
 
-        <Group title="Keyboard shortcuts" index={5}>
+        <Group title="Keyboard shortcuts" index={6}>
           {[
-            ['Ctrl + B', 'Toggle sidebar'],
-            ['Ctrl + K', 'Quick search'],
+            [isMac ? '⌘ + B' : 'Ctrl + B', 'Toggle sidebar'],
+            [isMac ? '⌘ + K' : 'Ctrl + K', 'Quick search'],
             ['Space', 'Play / pause'],
-            ['Ctrl + → / ←', 'Next / previous'],
+            [isMac ? '⌘ + → / ←' : 'Ctrl + → / ←', 'Next / previous'],
             ['L / Q', 'Lyrics / queue'],
             ['M', 'Mute'],
             ['Esc', 'Close'],
@@ -423,7 +573,7 @@ export const SettingsScreen: React.FC = () => {
             <img src={`${import.meta.env.BASE_URL}cyanide-icon.png`} alt="Cyanide" className="w-11 h-11 rounded-xl object-cover shadow-lg" />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-white">Cyanide</p>
-              <p className="text-xs text-white/45">Music player for Windows</p>
+              <p className="text-xs text-white/45">{platformSubtitle}</p>
             </div>
             {window.yumaDesktop?.checkForUpdates && (
               <button

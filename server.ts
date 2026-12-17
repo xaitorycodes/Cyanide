@@ -2,7 +2,10 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import {
@@ -168,7 +171,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '2mb' }));
   app.use(cookieParser());
 
   // 1. Read-only integration readiness status (never exposes key values)
@@ -1252,12 +1255,17 @@ async function startServer() {
     return data;
   }
 
-  // Direct audio-only stream resolver for native Android MediaPlayer background playback
-  const streamUrlCache = new Map<string, { at: number; url: string; mimeType: string; durationSec: number }>();
-  async function resolveDirectAudioStream(videoId: string): Promise<{ url: string; mimeType: string; durationSec: number } | null> {
-    const hit = streamUrlCache.get(videoId);
-    if (hit && Date.now() - hit.at < 45 * 60 * 1000) {
-      return { url: hit.url, mimeType: hit.mimeType, durationSec: hit.durationSec };
+  // Direct audio-only stream resolver + Range proxy for native Android MediaPlayer background playback
+  const streamUrlCache = new Map<string, { at: number; url: string; mimeType: string; durationSec: number; userAgent: string }>();
+  async function resolveDirectAudioStream(
+    videoId: string,
+    forceRefresh = false,
+  ): Promise<{ url: string; mimeType: string; durationSec: number; userAgent: string } | null> {
+    if (!forceRefresh) {
+      const hit = streamUrlCache.get(videoId);
+      if (hit && Date.now() - hit.at < 45 * 60 * 1000) {
+        return { url: hit.url, mimeType: hit.mimeType, durationSec: hit.durationSec, userAgent: hit.userAgent };
+      }
     }
     const clients = [
       {
@@ -1354,7 +1362,12 @@ async function startServer() {
           Number(data.videoDetails?.lengthSeconds || 0) ||
           Math.round(Number(best.approxDurationMs || 0) / 1000) ||
           0;
-        const result = { url: best.url, mimeType: best.mimeType || 'audio/mp4', durationSec };
+        const result = {
+          url: best.url,
+          mimeType: best.mimeType || 'audio/mp4',
+          durationSec,
+          userAgent: c.headers['User-Agent'],
+        };
         streamUrlCache.set(videoId, { at: Date.now(), ...result });
         if (streamUrlCache.size > 150) streamUrlCache.delete(streamUrlCache.keys().next().value as string);
         return result;
@@ -1371,12 +1384,77 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid videoId' });
       return;
     }
-    const resolved = await resolveDirectAudioStream(videoId);
+    const force = req.query.refresh === '1';
+    const resolved = await resolveDirectAudioStream(videoId, force);
     if (!resolved) {
       res.status(404).json({ error: 'Direct audio stream unavailable' });
       return;
     }
     res.json(resolved);
+  });
+
+  app.get('/api/youtube/audio-proxy/:videoId', async (req: Request, res: Response) => {
+    const videoId = sanitizeShortText(req.params.videoId, 20);
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+      res.status(400).json({ error: 'Invalid videoId' });
+      return;
+    }
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const abortCtrl = new AbortController();
+    req.on('close', () => abortCtrl.abort());
+
+    const fetchUpstream = async (forceRefresh: boolean) => {
+      const resolved = await resolveDirectAudioStream(videoId, forceRefresh);
+      if (!resolved) return null;
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': resolved.userAgent,
+      };
+      if (rangeHeader) upstreamHeaders['Range'] = rangeHeader;
+      const upstream = await fetch(resolved.url, {
+        headers: upstreamHeaders,
+        signal: abortCtrl.signal,
+      });
+      return { resolved, upstream };
+    };
+
+    try {
+      let attempt = await fetchUpstream(false);
+      if (attempt && (attempt.upstream.status === 403 || attempt.upstream.status === 410)) {
+        try {
+          await attempt.upstream.body?.cancel();
+        } catch {
+          // ignore
+        }
+        attempt = await fetchUpstream(true);
+      }
+      if (!attempt || !attempt.upstream.ok || !attempt.upstream.body) {
+        const status = attempt?.upstream?.status === 416 ? 416 : 502;
+        res.status(status).end();
+        return;
+      }
+
+      const { resolved, upstream } = attempt;
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || resolved.mimeType.split(';')[0] || 'audio/mp4');
+      const contentLen = upstream.headers.get('content-length');
+      if (contentLen) res.setHeader('Content-Length', contentLen);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+      res.setHeader('Cache-Control', 'no-store');
+
+      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (!abortCtrl.signal.aborted && !res.headersSent) {
+        console.error('[audio-proxy] stream error', err);
+        res.status(502).end();
+      }
+    }
   });
 
   app.get('/api/catalog/suggest', async (req: Request, res: Response) => {
@@ -2290,25 +2368,94 @@ async function startServer() {
   });
 
   // Receives the redirect from f00lish.xyz/api/social/auth/discord/callback
+  // Local disk backup for library/history/settings across WebView origin updates
+  const getUserStateFile = () => {
+    const dir = process.env['YUMA_DATA_DIR']?.trim() || path.join(os.homedir(), '.cyanide');
+    return path.join(dir, 'cyanide-user-state.json');
+  };
+
+  const isLoopbackRequest = (req: Request): boolean => {
+    const ip = req.ip || '';
+    const raw = req.socket?.remoteAddress || '';
+    const isLoop = (v: string) => v === '127.0.0.1' || v === '::1' || v === '::ffff:127.0.0.1';
+    return isLoop(ip) && isLoop(raw);
+  };
+
+  app.get('/api/local/user-state', (req: Request, res: Response) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ error: 'Loopback access only' });
+      return;
+    }
+    try {
+      const file = getUserStateFile();
+      if (!fs.existsSync(file)) {
+        res.json({ state: null });
+        return;
+      }
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+      res.json({ state: parsed });
+    } catch {
+      res.json({ state: null });
+    }
+  });
+
+  app.put('/api/local/user-state', (req: Request, res: Response) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ error: 'Loopback access only' });
+      return;
+    }
+    const body = req.body as { state?: unknown };
+    if (!body || typeof body.state !== 'object' || body.state === null) {
+      res.status(400).json({ error: 'Invalid user state payload' });
+      return;
+    }
+    try {
+      const file = getUserStateFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, JSON.stringify(body.state), { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.renameSync(tmp, file);
+      } catch {
+        fs.writeFileSync(file, JSON.stringify(body.state), { encoding: 'utf8', mode: 0o600 });
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[local/user-state] write failed', err);
+      res.status(500).json({ error: 'Failed to persist local user state' });
+    }
+  });
+
   // Android: the system browser lands here, so the app polls for the token instead of postMessage
-  let pendingSocialAuth: { token: string | null; error: string | null; at: number } | null = null;
-  app.get('/api/local/social-token', (_req: Request, res: Response) => {
+  let pendingSocialAuth: { token: string | null; refreshToken: string | null; error: string | null; at: number } | null = null;
+  app.get('/api/local/social-token', (req: Request, res: Response) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ error: 'Loopback access only' });
+      return;
+    }
     const p = pendingSocialAuth && Date.now() - pendingSocialAuth.at < 10 * 60 * 1000 ? pendingSocialAuth : null;
     pendingSocialAuth = null;
-    res.json({ token: p?.token ?? null, error: p?.error ?? null });
+    res.json({ token: p?.token ?? null, refreshToken: p?.refreshToken ?? null, error: p?.error ?? null });
   });
 
   app.get('/social/callback', (req: Request, res: Response) => {
     const token = typeof req.query['token'] === 'string' ? req.query['token'] : '';
+    const refreshToken = typeof req.query['refresh'] === 'string' ? req.query['refresh'] : '';
     const error = typeof req.query['error'] === 'string' ? req.query['error'] : '';
     if (process.env['CYANIDE_SINGLE_USER'] === '1') {
-      pendingSocialAuth = { token: token && !error ? token : null, error: error || (token ? null : 'Sign-in cancelled'), at: Date.now() };
+      pendingSocialAuth = {
+        token: token && !error ? token : null,
+        refreshToken: token && refreshToken && !error ? refreshToken : null,
+        error: error || (token ? null : 'Sign-in cancelled'),
+        at: Date.now(),
+      };
     }
     const payload = token && !error
-      ? { type: 'SOCIAL_AUTH_SUCCESS', token }
+      ? { type: 'SOCIAL_AUTH_SUCCESS', token, ...(refreshToken ? { refreshToken } : {}) }
       : { type: 'SOCIAL_AUTH_ERROR', error: error || 'Sign-in cancelled' };
     const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
-    res.type('html').send(`<!doctype html><html><body style="background:#07070b;color:#fff;font-family:system-ui;display:grid;place-items:center;min-height:100vh;margin:0"><script>(function(){var m=${safeJson};try{if(window.opener)window.opener.postMessage(m,window.location.origin)}catch(e){}try{var bc=new BroadcastChannel('cyanide-social');bc.postMessage(m);bc.close()}catch(e){}try{localStorage.setItem('cyanide-social-auth',JSON.stringify(Object.assign({at:Date.now()},m)))}catch(e){}setTimeout(function(){window.close()},250)})();</script><p>${token && !error ? 'Signed in to Cyanide. You can close this window.' : 'Could not sign in. You can close this window.'}</p></body></html>`);
+    res.type('html').send(`<!doctype html><html><body style="background:#07070b;color:#fff;font-family:system-ui;display:grid;place-items:center;min-height:100vh;margin:0"><script>(function(){var m=${safeJson};try{if(window.opener)window.opener.postMessage(m,window.location.origin)}catch(e){}try{var bc=new BroadcastChannel('cyanide-social');bc.postMessage(m);bc.close()}catch(e){}setTimeout(function(){window.close()},250)})();</script><p>${token && !error ? 'Signed in to Cyanide. You can close this window.' : 'Could not sign in. You can close this window.'}</p></body></html>`);
   });
 
   app.get(['/auth/google/callback', '/auth/google/callback/'], async (req: Request, res: Response) => {

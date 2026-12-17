@@ -2,9 +2,17 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { useYuma } from './YumaContext';
 import { livePayloadToTrack } from '../utils/liveTrack';
 import { isNativeApp, LOCAL_SERVER, openNativeAuth } from '../platform/native';
+import { useFollowedArtists } from '../hooks/useFollowedArtists';
+import {
+  clearSecureAuth,
+  loadSecureAuth,
+  saveSecureAuth,
+  type AuthStorageBackend,
+  type StoredAuthSession,
+} from '../platform/secureAuthStore';
 
 export const SOCIAL_API = 'https://f00lish.xyz/api/social';
-const TOKEN_KEY = 'cyanide_social_token_v1';
+const PROFILE_CACHE_KEY = 'cyanide_profile_cache_v1';
 
 export type SocialRole = 'owner' | 'staff' | null;
 
@@ -59,14 +67,20 @@ export interface FriendActivity extends SocialUser {
 interface SocialContextValue {
   me: SocialMe | null;
   loading: boolean;
+  authChecked: boolean;
   signingIn: boolean;
   authError: string | null;
+  authNotice: string | null;
+  authBackend: AuthStorageBackend;
+  syncing: boolean;
+  lastSyncedAt: number | null;
   friends: FriendActivity[];
   listenAlongTarget: { username: string; displayName: string; avatarUrl: string | null } | null;
   signInWithDiscord: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshMe: () => Promise<void>;
   refreshFriends: () => Promise<void>;
+  syncNow: () => Promise<boolean>;
   updateProfile: (patch: {
     displayName?: string;
     username?: string;
@@ -87,11 +101,44 @@ interface SocialContextValue {
 
 const SocialContext = createContext<SocialContextValue | null>(null);
 
-function readToken(): string | null {
+function readProfileCache(): SocialMe | null {
   try {
-    return window.localStorage.getItem(TOKEN_KEY);
+    const raw = window.localStorage.getItem(PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SocialMe> | null;
+    if (parsed && typeof parsed.id === 'string' && typeof parsed.username === 'string') {
+      return parsed as SocialMe;
+    }
   } catch {
-    return null;
+    // ignore corrupt profile cache
+  }
+  return null;
+}
+
+function writeProfileCache(user: SocialMe | null): void {
+  try {
+    if (!user) {
+      window.localStorage.removeItem(PROFILE_CACHE_KEY);
+      return;
+    }
+    const safeProfile: SocialMe = {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl,
+      bannerUrl: user.bannerUrl ?? null,
+      bio: user.bio || '',
+      role: user.role ?? null,
+      hasBannerAccess: Boolean(user.hasBannerAccess),
+      createdAt: user.createdAt,
+      showListening: Boolean(user.showListening),
+      allowListenAlong: Boolean(user.allowListenAlong),
+      followers: Number(user.followers) || 0,
+      following: Number(user.following) || 0,
+    };
+    window.localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(safeProfile));
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -103,22 +150,29 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     playTrack,
     seekTo,
     togglePlayPause,
+    stopPlayback,
     showToast,
     appearance,
     likedTrackIds,
     playlists,
     history,
+    scrobbles,
     searchHistory,
     audioLab,
     exportCloudState,
     importCloudState,
   } = useYuma();
+  const { followedArtists } = useFollowedArtists();
 
-  const [token, setToken] = useState<string | null>(() => (typeof window !== 'undefined' ? readToken() : null));
   const [me, setMe] = useState<SocialMe | null>(null);
-  const [loading, setLoading] = useState<boolean>(() => Boolean(readToken()));
+  const [loading, setLoading] = useState<boolean>(true);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authBackend, setAuthBackend] = useState<AuthStorageBackend>('memory');
+  const [syncing, setSyncing] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [friends, setFriends] = useState<FriendActivity[]>([]);
   const [listenAlongTarget, setListenAlongTarget] = useState<{
     username: string;
@@ -126,8 +180,12 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     avatarUrl: string | null;
   } | null>(null);
 
-  const tokenRef = useRef(token);
-  tokenRef.current = token;
+  const tokenRef = useRef<string | null>(null);
+  const refreshTokenRef = useRef<string | null>(null);
+  const backendRef = useRef<AuthStorageBackend>('memory');
+  const refreshPromiseRef = useRef<Promise<boolean> | null>(null);
+  const meRef = useRef(me);
+  meRef.current = me;
   const posRef = useRef(positionSec);
   posRef.current = positionSec;
   const playingRef = useRef(isPlaying);
@@ -135,47 +193,164 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const trackRef = useRef(currentTrack);
   trackRef.current = currentTrack;
 
-  const apiFetch = useCallback(async (path: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    if (tokenRef.current) headers.set('Authorization', `Bearer ${tokenRef.current}`);
-    return fetch(`${SOCIAL_API}${path}`, { ...init, headers });
-  }, []);
+  useEffect(() => {
+    if (me) writeProfileCache(me);
+  }, [me]);
 
-  const persistToken = useCallback((next: string | null) => {
-    setToken(next);
-    tokenRef.current = next;
-    try {
-      if (next) window.localStorage.setItem(TOKEN_KEY, next);
-      else window.localStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // ignore
+  const persistSession = useCallback(async (session: StoredAuthSession | null) => {
+    if (!session) {
+      tokenRef.current = null;
+      refreshTokenRef.current = null;
+      await clearSecureAuth();
+      return;
+    }
+    tokenRef.current = session.token;
+    refreshTokenRef.current = session.refreshToken ?? null;
+    const backend = await saveSecureAuth(session, SOCIAL_API);
+    backendRef.current = backend;
+    setAuthBackend(backend);
+    if (backend === 'httpOnlyCookie') {
+      tokenRef.current = null;
+      refreshTokenRef.current = null;
     }
   }, []);
 
+  const handleSessionInvalidated = useCallback(
+    async (notice: string) => {
+      tokenRef.current = null;
+      refreshTokenRef.current = null;
+      await clearSecureAuth();
+      writeProfileCache(null);
+      stopPlayback();
+      setMe(null);
+      setFriends([]);
+      setListenAlongTarget(null);
+      setAuthNotice(notice);
+    },
+    [stopPlayback],
+  );
+
+  const tryRefreshSession = useCallback(async (): Promise<boolean> => {
+    if (refreshPromiseRef.current) return refreshPromiseRef.current;
+    const run = (async () => {
+      const canCookieRefresh = backendRef.current === 'httpOnlyCookie';
+      const refTok = refreshTokenRef.current;
+      if (!canCookieRefresh && !refTok) return false;
+      try {
+        const res = await fetch(`${SOCIAL_API}/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...(refTok ? { refreshToken: refTok } : {}),
+            cookie: canCookieRefresh,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            token?: string | null;
+            refreshToken?: string | null;
+          };
+          if (data.token) {
+            await persistSession({
+              token: data.token,
+              refreshToken: data.refreshToken ?? refTok,
+            });
+          }
+          setAuthNotice(null);
+          return true;
+        }
+        if (res.status === 401) {
+          const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+          const msg =
+            body.code === 'DISCORD_REVOKED'
+              ? 'Your Discord authorization was revoked. Sign in again to continue — your library and history are safe.'
+              : body.error || 'Your Cyanide session expired. Please sign in with Discord again.';
+          await handleSessionInvalidated(msg);
+          return false;
+        }
+      } catch {
+        // Transient network error while offline: keep existing credentials intact
+      }
+      return false;
+    })();
+    refreshPromiseRef.current = run;
+    try {
+      return await run;
+    } finally {
+      refreshPromiseRef.current = null;
+    }
+  }, [handleSessionInvalidated, persistSession]);
+
+  const apiFetch = useCallback(
+    async (path: string, init: RequestInit = {}, allowRefresh = true): Promise<Response> => {
+      const makeHeaders = () => {
+        const headers = new Headers(init.headers);
+        if (tokenRef.current) headers.set('Authorization', `Bearer ${tokenRef.current}`);
+        return headers;
+      };
+      const res = await fetch(`${SOCIAL_API}${path}`, {
+        ...init,
+        credentials: 'include',
+        headers: makeHeaders(),
+      });
+      if (res.status === 401 && allowRefresh && (backendRef.current === 'httpOnlyCookie' || refreshTokenRef.current)) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed) {
+          return fetch(`${SOCIAL_API}${path}`, {
+            ...init,
+            credentials: 'include',
+            headers: makeHeaders(),
+          });
+        }
+      }
+      return res;
+    },
+    [tryRefreshSession],
+  );
+
   const refreshMe = useCallback(async () => {
-    if (!tokenRef.current) {
+    const canTryCookie = backendRef.current === 'httpOnlyCookie';
+    if (!canTryCookie && !tokenRef.current && !refreshTokenRef.current) {
       setMe(null);
       setLoading(false);
+      setAuthChecked(true);
       return;
     }
     setLoading(true);
     try {
-      const res = await apiFetch('/me');
+      let res = await apiFetch('/me');
+      if (res.status === 401 && !tokenRef.current && refreshTokenRef.current) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed) res = await apiFetch('/me', {}, false);
+      }
       if (res.status === 401) {
-        persistToken(null);
-        setMe(null);
+        const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+        const msg =
+          body.code === 'DISCORD_REVOKED'
+            ? 'Your Discord authorization was revoked. Sign in again to continue — your library and history are safe.'
+            : body.error || 'Your Cyanide session expired. Please sign in with Discord again.';
+        await handleSessionInvalidated(msg);
       } else if (res.ok) {
-        setMe((await res.json()) as SocialMe);
+        const fresh = (await res.json()) as SocialMe;
+        setMe(fresh);
+        writeProfileCache(fresh);
+        setAuthNotice(null);
       }
     } catch {
-      // keep existing state when offline
+      // Offline: restore cached public profile if an encrypted credential or cookie backend exists
+      if (tokenRef.current || refreshTokenRef.current || backendRef.current === 'httpOnlyCookie') {
+        const cached = readProfileCache();
+        if (cached) setMe(cached);
+      }
     } finally {
       setLoading(false);
+      setAuthChecked(true);
     }
-  }, [apiFetch, persistToken]);
+  }, [apiFetch, handleSessionInvalidated, tryRefreshSession]);
 
   const refreshFriends = useCallback(async () => {
-    if (!tokenRef.current) {
+    if (!meRef.current && !tokenRef.current && backendRef.current !== 'httpOnlyCookie') {
       setFriends([]);
       return;
     }
@@ -190,9 +365,75 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [apiFetch]);
 
+  // Initial startup auth hydration + web callback check
   useEffect(() => {
-    void refreshMe();
-  }, [token, refreshMe]);
+    let cancelled = false;
+    (async () => {
+      const { session, backend } = await loadSecureAuth(SOCIAL_API);
+      if (cancelled) return;
+      backendRef.current = backend;
+      setAuthBackend(backend);
+      if (session) {
+        tokenRef.current = session.token;
+        refreshTokenRef.current = session.refreshToken ?? null;
+      }
+
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const urlToken = params.get('token');
+        const urlRefresh = params.get('refresh');
+        const urlAuthOk = params.get('auth') === 'ok';
+        const urlErr = params.get('error');
+
+        if (urlToken) {
+          await persistSession({ token: urlToken, refreshToken: urlRefresh });
+          setAuthError(null);
+          setAuthNotice(null);
+          showToast('Signed in with Discord — syncing library');
+        } else if (urlAuthOk) {
+          setAuthError(null);
+          setAuthNotice(null);
+          showToast('Signed in with Discord — syncing library');
+        } else if (urlErr) {
+          setAuthError(urlErr);
+        }
+
+        if (urlToken || urlRefresh || urlAuthOk || urlErr) {
+          params.delete('token');
+          params.delete('refresh');
+          params.delete('auth');
+          params.delete('error');
+          const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', clean);
+
+          if (window.opener && window.opener !== window) {
+            try {
+              const msg = urlErr
+                ? { type: 'SOCIAL_AUTH_ERROR', error: urlErr }
+                : { type: 'SOCIAL_AUTH_SUCCESS' };
+              window.opener.postMessage(msg, window.location.origin);
+            } catch {
+              // ignore
+            }
+            window.setTimeout(() => window.close(), 150);
+          }
+        }
+      }
+
+      if (!cancelled) {
+        await refreshMe();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [persistSession, refreshMe, showToast]);
+
+  // Gate Electron Discord Desktop IPC strictly on authenticated session AND discordRpcEnabled
+  useEffect(() => {
+    void window.yumaDesktop?.setDiscordEnabled?.(Boolean(me && appearance.discordRpcEnabled))?.catch(() => {});
+  }, [me, appearance.discordRpcEnabled]);
 
   useEffect(() => {
     if (!me) {
@@ -204,28 +445,41 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.clearInterval(id);
   }, [me, refreshFriends]);
 
-  // Capture Discord OAuth token returned to the web app (e.g. https://f00lish.xyz/cyanide/?token=...)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get('token');
-    const urlErr = params.get('error');
-    if (urlToken) {
-      persistToken(urlToken);
-      showToast('Signed in with Discord — syncing library');
-    } else if (urlErr) {
-      setAuthError(urlErr);
-    }
-    if (urlToken || urlErr) {
-      params.delete('token');
-      params.delete('error');
-      const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', clean);
-    }
-  }, [persistToken, showToast]);
-
-  // Cloud Sync: pull full library, playlists, liked songs, history & settings on Discord login
+  // Cloud Sync: pull full library, playlists, liked songs, followed artists, history & settings on login
   const cloudHydratedForRef = useRef<string | null>(null);
+  const lastSyncPullAtRef = useRef<number>(0);
+
+  const syncNow = useCallback(async (): Promise<boolean> => {
+    if (!meRef.current) return false;
+    setSyncing(true);
+    try {
+      const pullRes = await apiFetch('/sync');
+      if (pullRes.ok) {
+        const data = (await pullRes.json()) as { state?: Record<string, unknown> | null };
+        if (data?.state) {
+          importCloudState(data.state);
+        }
+      }
+      const payload = exportCloudState();
+      const pushRes = await apiFetch('/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (pushRes.ok) {
+        const now = Date.now();
+        lastSyncPullAtRef.current = now;
+        setLastSyncedAt(now);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      setSyncing(false);
+    }
+  }, [apiFetch, exportCloudState, importCloudState]);
+
   useEffect(() => {
     if (!me) {
       cloudHydratedForRef.current = null;
@@ -238,15 +492,42 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .then((data: { state?: Record<string, unknown> | null } | null) => {
         if (cancelled) return;
         cloudHydratedForRef.current = me.id;
+        lastSyncPullAtRef.current = Date.now();
         if (data?.state) {
           importCloudState(data.state);
         }
+        setLastSyncedAt(Date.now());
       })
       .catch(() => {
         cloudHydratedForRef.current = me.id;
       });
     return () => {
       cancelled = true;
+    };
+  }, [me, apiFetch, importCloudState]);
+
+  // Periodically pull remote changes when returning focus from another device
+  useEffect(() => {
+    if (!me) return;
+    const pullIfStale = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSyncPullAtRef.current < 60_000) return;
+      lastSyncPullAtRef.current = Date.now();
+      void apiFetch('/sync')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { state?: Record<string, unknown> | null } | null) => {
+          if (data?.state) {
+            importCloudState(data.state, { preserveLocalPrefs: true });
+            setLastSyncedAt(Date.now());
+          }
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', pullIfStale);
+    window.addEventListener('focus', pullIfStale);
+    return () => {
+      document.removeEventListener('visibilitychange', pullIfStale);
+      window.removeEventListener('focus', pullIfStale);
     };
   }, [me, apiFetch, importCloudState]);
 
@@ -259,10 +540,14 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      }).catch(() => {});
+      })
+        .then((r) => {
+          if (r.ok) setLastSyncedAt(Date.now());
+        })
+        .catch(() => {});
     }, 3500);
     return () => window.clearTimeout(timer);
-  }, [me, likedTrackIds, playlists, history, searchHistory, appearance, audioLab, exportCloudState, apiFetch]);
+  }, [me, likedTrackIds, playlists, history, scrobbles, followedArtists, searchHistory, appearance, audioLab, exportCloudState, apiFetch]);
 
   // Broadcast current track to followers & listen-along listeners (can be disabled in Settings)
   useEffect(() => {
@@ -360,28 +645,33 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const signInWithDiscord = useCallback(async () => {
     setSigningIn(true);
     setAuthError(null);
+    setAuthNotice(null);
 
     if (isNativeApp()) {
-      // Android: the on-device server receives the callback and hands us the token
+      // Android: the on-device server receives the callback and hands us the tokens
       try {
         const nativeReturn = `${LOCAL_SERVER}/social/callback`;
-        let token: string | null = null;
+        let sessionResult: StoredAuthSession | null = null;
         const outcome = await openNativeAuth(
           `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(nativeReturn)}`,
           async () => {
             const res = await fetch('/api/local/social-token');
             if (!res.ok) return false;
-            const data = (await res.json()) as { token?: string | null; error?: string | null };
+            const data = (await res.json()) as { token?: string | null; refreshToken?: string | null; error?: string | null };
             if (data.error) {
               setAuthError(data.error);
               return true;
             }
-            token = data.token ?? null;
-            return Boolean(token);
+            if (data.token) {
+              sessionResult = { token: data.token, refreshToken: data.refreshToken ?? null };
+              return true;
+            }
+            return false;
           },
         );
-        if (outcome === 'success' && token) {
-          persistToken(token);
+        if (outcome === 'success' && sessionResult) {
+          await persistSession(sessionResult);
+          await refreshMe();
           showToast('Signed in with Discord');
         }
       } catch {
@@ -406,7 +696,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (window.yumaDesktop?.startOAuth) {
         const res = await window.yumaDesktop.startOAuth('discord', authUrl);
         if (res.type === 'success' && res.token) {
-          persistToken(res.token);
+          await persistSession({ token: res.token, refreshToken: res.refreshToken ?? null });
+          await refreshMe();
           showToast('Signed in with Discord');
         } else if (res.type === 'error') {
           setAuthError(res.error || 'Could not sign in with Discord');
@@ -415,7 +706,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Browser fallback
+      // Browser fallback (postMessage & BroadcastChannel only — no localStorage token relay)
       const popup = window.open(authUrl, 'cyanide_social_discord', 'width=520,height=720');
       if (!popup) {
         setAuthError('Pop-up was blocked. Allow pop-ups and try again.');
@@ -429,18 +720,22 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (done) return;
           done = true;
           window.removeEventListener('message', onMsg);
-          window.removeEventListener('storage', onStorage);
           window.clearInterval(timer);
           bc?.close();
           resolve();
         };
         const handle = (raw: unknown) => {
-          const m = raw as { type?: string; token?: string; error?: string } | null;
+          const m = raw as { type?: string; token?: string; refreshToken?: string; error?: string } | null;
           if (!m) return;
-          if (m.type === 'SOCIAL_AUTH_SUCCESS' && m.token) {
-            persistToken(m.token);
-            showToast('Signed in with Discord');
-            finish();
+          if (m.type === 'SOCIAL_AUTH_SUCCESS') {
+            void (async () => {
+              if (m.token) {
+                await persistSession({ token: m.token, refreshToken: m.refreshToken ?? null });
+              }
+              await refreshMe();
+              showToast('Signed in with Discord');
+              finish();
+            })();
           } else if (m.type === 'SOCIAL_AUTH_ERROR') {
             setAuthError(m.error || 'Discord sign-in failed');
             finish();
@@ -449,17 +744,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const onMsg = (e: MessageEvent) => {
           if (e.origin === window.location.origin) handle(e.data);
         };
-        const onStorage = (e: StorageEvent) => {
-          if (e.key === 'cyanide-social-auth' && e.newValue) {
-            try {
-              handle(JSON.parse(e.newValue));
-            } catch {
-              // ignore
-            }
-          }
-        };
         window.addEventListener('message', onMsg);
-        window.addEventListener('storage', onStorage);
         if ('BroadcastChannel' in window) {
           bc = new BroadcastChannel('cyanide-social');
           bc.onmessage = (e) => handle(e.data);
@@ -473,16 +758,20 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } finally {
       setSigningIn(false);
     }
-  }, [persistToken, showToast]);
+  }, [persistSession, refreshMe, showToast]);
 
   const signOut = useCallback(async () => {
-    await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
-    persistToken(null);
+    stopPlayback();
+    await apiFetch('/auth/logout', { method: 'POST' }, false).catch(() => {});
+    await persistSession(null);
+    writeProfileCache(null);
+    await window.yumaDesktop?.setDiscordEnabled?.(false)?.catch(() => {});
     setMe(null);
     setFriends([]);
     setListenAlongTarget(null);
-    showToast('Signed out of profile');
-  }, [apiFetch, persistToken, showToast]);
+    setAuthNotice(null);
+    showToast('Signed out — your library and history were kept.');
+  }, [apiFetch, persistSession, showToast, stopPlayback]);
 
   const updateProfile = useCallback(
     async (patch: {
@@ -607,7 +896,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const syncArtistFollow = useCallback(
     (artist: { id: string; name: string; artworkUrl?: string }, follow: boolean) => {
-      if (!tokenRef.current) return;
+      if (!meRef.current && !tokenRef.current && backendRef.current !== 'httpOnlyCookie') return;
       if (follow) {
         void apiFetch(`/me/artists/${encodeURIComponent(artist.id)}`, {
           method: 'PUT',
@@ -638,14 +927,20 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     () => ({
       me,
       loading,
+      authChecked,
       signingIn,
       authError,
+      authNotice,
+      authBackend,
+      syncing,
+      lastSyncedAt,
       friends,
       listenAlongTarget,
       signInWithDiscord,
       signOut,
       refreshMe,
       refreshFriends,
+      syncNow,
       updateProfile,
       uploadAvatar,
       uploadBanner,
@@ -660,14 +955,20 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [
       me,
       loading,
+      authChecked,
       signingIn,
       authError,
+      authNotice,
+      authBackend,
+      syncing,
+      lastSyncedAt,
       friends,
       listenAlongTarget,
       signInWithDiscord,
       signOut,
       refreshMe,
       refreshFriends,
+      syncNow,
       updateProfile,
       uploadAvatar,
       uploadBanner,

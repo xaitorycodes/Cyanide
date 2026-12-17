@@ -143,15 +143,40 @@ export async function openNativeAuth(url: string, isDone: () => Promise<boolean>
   }
 }
 
-/** Mirrors the current track to Android's media notification / lock screen. */
-let mediaSessionMod: typeof import('@capgo/capacitor-media-session') | null = null;
-async function mediaSession() {
-  if (!mediaSessionMod) mediaSessionMod = await import('@capgo/capacitor-media-session');
-  return mediaSessionMod.MediaSession;
+/** Mirrors playback state to the single authoritative Android NativeAudioService MediaSession. */
+let nativeServiceOwnsMediaSession = false;
+let lastMetaKey = '';
+let lastExternalSyncAt = 0;
+let lastExternalKey = '';
+
+interface CyanideAndroidBridge {
+  setPlaybackState?: (playing: boolean, title: string, artist: string) => void;
+  playNativeAudio?: (url: string, title: string, artist: string, album: string, artworkUrl: string, durationSec: number) => void;
+  pauseNativeAudio?: () => void;
+  resumeNativeAudio?: () => void;
+  seekNativeAudio?: (positionSec: number) => void;
+  setNativeAudioVolume?: (volume: number) => void;
+  stopNativeAudio?: () => void;
+  syncExternalMediaSession?: (
+    playing: boolean,
+    title: string,
+    artist: string,
+    album: string,
+    artworkUrl: string,
+    positionSec: number,
+    durationSec: number,
+    liked: boolean,
+    repeatMode: string,
+  ) => void;
+  updateNativeMetadata?: (liked: boolean, repeatMode: string, title: string, artist: string, album: string) => void;
+  setSecureAuth?: (json: string) => boolean;
+  getSecureAuth?: () => string;
+  clearSecureAuth?: () => boolean;
 }
 
-let lastBgKey = '';
-let nativeServiceOwnsMediaSession = false;
+function getAndroidBridge(): CyanideAndroidBridge | undefined {
+  return (window as unknown as { CyanideAndroid?: CyanideAndroidBridge }).CyanideAndroid;
+}
 
 export function setNativeServiceOwnsMediaSession(active: boolean): void {
   nativeServiceOwnsMediaSession = active;
@@ -165,47 +190,78 @@ export async function updateNativeMediaSession(opts: {
   playing: boolean;
   positionSec: number;
   durationSec: number;
+  liked?: boolean;
+  repeatMode?: string;
 }): Promise<void> {
   if (!isNativeApp()) return;
-  // When NativeAudioService is actively playing a direct stream, it owns the
-  // Android MediaSession & notification card directly (avoid duplicate notifications).
-  if (nativeServiceOwnsMediaSession) return;
-  // Keep native WakeLock synced only when state or track changes
-  const bgKey = `${opts.playing ? 1 : 0}|${opts.title}|${opts.artist}`;
-  if (bgKey !== lastBgKey) {
-    lastBgKey = bgKey;
-    try {
-      const bridge = (window as unknown as {
-        CyanideAndroid?: { setPlaybackState?: (playing: boolean, title: string, artist: string) => void };
-      }).CyanideAndroid;
-      bridge?.setPlaybackState?.(opts.playing, opts.title, opts.artist);
-    } catch {
-      // bridge unavailable
+  const bridge = getAndroidBridge();
+  if (!bridge) return;
+
+  const liked = Boolean(opts.liked);
+  const repeatMode = opts.repeatMode || 'off';
+
+  // When NativeAudioService owns playback (direct stream), only push metadata deltas
+  // like Like / Repeat or track label changes so the service stays synchronized without restarting.
+  if (nativeServiceOwnsMediaSession) {
+    const metaKey = `${liked ? 1 : 0}|${repeatMode}|${opts.title}|${opts.artist}|${opts.album}`;
+    if (metaKey !== lastMetaKey) {
+      lastMetaKey = metaKey;
+      try {
+        bridge.updateNativeMetadata?.(liked, repeatMode, opts.title, opts.artist, opts.album);
+      } catch {
+        // bridge unavailable
+      }
     }
+    return;
   }
+
+  // Fallback iframe playback in Chromium WebView: mirror state & metadata to NativeAudioService
+  // (which enters externalEngine=true and does NOT request AudioFocus away from WebView).
+  const key = `${opts.playing ? 1 : 0}|${liked ? 1 : 0}|${repeatMode}|${opts.title}|${opts.artist}|${opts.album}|${opts.artworkUrl || ''}`;
+  const now = Date.now();
+  if (key === lastExternalKey && now - lastExternalSyncAt < 3000) return;
+  lastExternalKey = key;
+  lastExternalSyncAt = now;
   try {
-    const ms = await mediaSession();
-    await ms.setMetadata({
-      title: opts.title,
-      artist: opts.artist,
-      album: opts.album,
-      artwork: opts.artworkUrl ? [{ src: opts.artworkUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
-    });
-    await ms.setPlaybackState({ playbackState: opts.playing ? 'playing' : 'paused' });
-    if (opts.durationSec > 0) {
-      await ms.setPositionState({
-        duration: opts.durationSec,
-        position: Math.min(opts.durationSec, Math.max(0, opts.positionSec)),
-        playbackRate: 1,
-      });
-    }
+    bridge.syncExternalMediaSession?.(
+      opts.playing,
+      opts.title,
+      opts.artist,
+      opts.album,
+      opts.artworkUrl || '',
+      Math.max(0, opts.positionSec || 0),
+      Math.max(0, opts.durationSec || 0),
+      liked,
+      repeatMode,
+    );
   } catch {
-    // plugin unavailable
+    // bridge unavailable
+  }
+}
+
+export async function stopNativeMediaSession(): Promise<void> {
+  if (!isNativeApp()) return;
+  nativeServiceOwnsMediaSession = false;
+  lastMetaKey = '';
+  lastExternalKey = '';
+  try {
+    getAndroidBridge()?.stopNativeAudio?.();
+  } catch {
+    // bridge unavailable
   }
 }
 
 let nativeAudioListenerInstalled = false;
-let nativeAudioHandlersRef: { play: () => void; pause: () => void; next: () => void; prev: () => void } | null = null;
+let nativeAudioHandlersRef: {
+  play: () => void;
+  pause: () => void;
+  next: () => void;
+  prev: () => void;
+  seek: (sec: number) => void;
+  stop?: () => void;
+  toggleLike?: () => void;
+  cycleRepeat?: () => void;
+} | null = null;
 
 export async function setNativeMediaHandlers(handlers: {
   play: () => void;
@@ -213,6 +269,9 @@ export async function setNativeMediaHandlers(handlers: {
   next: () => void;
   prev: () => void;
   seek: (sec: number) => void;
+  stop?: () => void;
+  toggleLike?: () => void;
+  cycleRepeat?: () => void;
 }): Promise<void> {
   if (!isNativeApp()) return;
   nativeAudioHandlersRef = {
@@ -220,6 +279,10 @@ export async function setNativeMediaHandlers(handlers: {
     pause: handlers.pause,
     next: handlers.next,
     prev: handlers.prev,
+    seek: handlers.seek,
+    stop: handlers.stop,
+    toggleLike: handlers.toggleLike,
+    cycleRepeat: handlers.cycleRepeat,
   };
   if (!nativeAudioListenerInstalled) {
     nativeAudioListenerInstalled = true;
@@ -229,18 +292,15 @@ export async function setNativeMediaHandlers(handlers: {
       else if (cmd === 'resume') nativeAudioHandlersRef?.play();
       else if (cmd === 'next') nativeAudioHandlersRef?.next();
       else if (cmd === 'prev') nativeAudioHandlersRef?.prev();
+      else if (cmd === 'stop') nativeAudioHandlersRef?.stop?.();
+      else if (cmd === 'toggleLike') nativeAudioHandlersRef?.toggleLike?.();
+      else if (cmd === 'cycleRepeat') nativeAudioHandlersRef?.cycleRepeat?.();
     });
-  }
-  try {
-    const ms = await mediaSession();
-    await ms.setActionHandler({ action: 'play' }, () => handlers.play());
-    await ms.setActionHandler({ action: 'pause' }, () => handlers.pause());
-    await ms.setActionHandler({ action: 'nexttrack' }, () => handlers.next());
-    await ms.setActionHandler({ action: 'previoustrack' }, () => handlers.prev());
-    await ms.setActionHandler({ action: 'seekto' }, (details) => {
-      if (typeof details?.seekTime === 'number') handlers.seek(details.seekTime);
+    window.addEventListener('cyanide:native-audio-seek', (evt) => {
+      const sec = (evt as CustomEvent<number>).detail;
+      if (typeof sec === 'number' && Number.isFinite(sec)) {
+        nativeAudioHandlersRef?.seek(sec);
+      }
     });
-  } catch {
-    // plugin unavailable
   }
 }
