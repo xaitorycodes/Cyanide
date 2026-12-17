@@ -40,9 +40,13 @@ public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 4202;
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
 
-    private volatile boolean audioPlaying = false;
+    private static volatile boolean audioPlaying = false;
     private PowerManager.WakeLock wakeLock;
     private boolean noisyReceiverRegistered = false;
+
+    public static boolean isAudioPlayingNow() {
+        return audioPlaying;
+    }
 
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
@@ -103,6 +107,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        audioPlaying = false;
         releasePlaybackResources();
         super.onDestroy();
     }
