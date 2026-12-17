@@ -308,25 +308,20 @@ export async function searchEverything(query: string) {
   const nq = norm(q);
 
   // Intelligent Best Match prioritization:
-  // 1) Exact or near-exact artist match -> Artist
-  // 2) Exact song title match -> Song
-  // 3) Exact album match -> Album
-  // 4) Strong artist prefix match (e.g. searching an artist's name) -> Artist
-  // 5) Direct top entity from YTM suggestions -> Top entity
-  // 6) Otherwise top song
-  const exactArtist = artists.find((a) => norm(a.title) === nq);
+  // 1) YouTube Music's own top entity suggestion (ranks real popularity: "blinding lights" -> song, "the weeknd" -> artist)
+  // 2) Exact artist match (only if it's the #1 artist result, avoiding obscure bands named after hit songs)
+  // 3) Exact song title match -> Song
+  // 4) Exact album match -> Album
+  // 5) Fallback to first available result
+  const topArtistExact = artists[0] && norm(artists[0].title) === nq ? artists[0] : null;
   const exactSong = songs.find((s) => norm(s.title) === nq);
   const exactAlbum = albums.find((a) => norm(a.title) === nq);
-  const strongArtist =
-    artists[0] && nq.length >= 3 && (norm(artists[0].title).startsWith(nq) || nq.startsWith(norm(artists[0].title)))
-      ? artists[0]
-      : null;
+  const ytmTop = suggestions.items[0] ?? null;
   const top =
-    exactArtist ??
+    ytmTop ??
+    topArtistExact ??
     exactSong ??
     exactAlbum ??
-    strongArtist ??
-    suggestions.items[0] ??
     songs[0] ??
     albums[0] ??
     artists[0] ??

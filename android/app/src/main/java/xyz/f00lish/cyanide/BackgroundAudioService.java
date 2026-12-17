@@ -10,8 +10,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -20,38 +18,23 @@ import androidx.core.app.NotificationCompat;
 
 /**
  * Keeps Cyanide's audio engine alive when the user switches apps, returns to the
- * home screen, or locks their phone. Also manages Android AudioFocus and pauses
- * automatically when headphones/Bluetooth disconnect (ACTION_AUDIO_BECOMING_NOISY).
+ * home screen, or locks their phone.
+ *
+ * IMPORTANT: Do NOT call AudioManager.requestAudioFocus() here — Chromium's WebView
+ * media renderer already manages Android AudioFocus for its own audio output.
+ * Requesting AUDIOFOCUS_GAIN from this service would steal focus away from WebView
+ * and immediately pause playback right after pressing Play.
  */
 public class BackgroundAudioService extends Service {
     public static final String CHANNEL_ID = "cyanide_background_playback";
     public static final int NOTIFICATION_ID = 4201;
     public static final String ACTION_START = "xyz.f00lish.cyanide.ACTION_START";
-    public static final String ACTION_UPDATE = "xyz.f00lish.cyanide.ACTION_UPDATE";
     public static final String ACTION_STOP = "xyz.f00lish.cyanide.ACTION_STOP";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_ARTIST = "artist";
 
     private PowerManager.WakeLock wakeLock;
-    private AudioManager audioManager;
-    private AudioFocusRequest focusRequest;
     private boolean noisyReceiverRegistered = false;
-    private boolean pausedByTransientLoss = false;
-
-    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-            pausedByTransientLoss = false;
-            MainActivity.dispatchAudioCommand("pause");
-        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            pausedByTransientLoss = true;
-            MainActivity.dispatchAudioCommand("pause");
-        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-            if (pausedByTransientLoss) {
-                pausedByTransientLoss = false;
-                MainActivity.dispatchAudioCommand("resume");
-            }
-        }
-    };
 
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
@@ -65,7 +48,6 @@ public class BackgroundAudioService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         createNotificationChannel();
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
@@ -102,7 +84,6 @@ public class BackgroundAudioService extends Service {
         }
 
         acquireWakeLock();
-        requestAudioFocus();
         registerNoisyReceiver();
         return START_STICKY;
     }
@@ -154,25 +135,6 @@ public class BackgroundAudioService extends Service {
         }
     }
 
-    private void requestAudioFocus() {
-        if (audioManager == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (focusRequest == null) {
-                AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build();
-                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(focusListener)
-                    .build();
-            }
-            audioManager.requestAudioFocus(focusRequest);
-        } else {
-            audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-        }
-    }
-
     private void registerNoisyReceiver() {
         if (!noisyReceiverRegistered) {
             IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
@@ -190,13 +152,6 @@ public class BackgroundAudioService extends Service {
             try {
                 wakeLock.release();
             } catch (Exception ignored) {
-            }
-        }
-        if (audioManager != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                audioManager.abandonAudioFocusRequest(focusRequest);
-            } else {
-                audioManager.abandonAudioFocus(focusListener);
             }
         }
         if (noisyReceiverRegistered) {

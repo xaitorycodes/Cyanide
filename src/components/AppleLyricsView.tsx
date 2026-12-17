@@ -131,10 +131,10 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
         const blurClass = isActive
           ? 'blur-0'
           : distance === 1
-            ? 'blur-[0.6px] group-hover:blur-0'
+            ? 'lg:blur-[0.5px] group-hover:blur-0'
             : distance === 2
-              ? 'blur-[1.3px] group-hover:blur-0'
-              : 'blur-[2px] group-hover:blur-0';
+              ? 'lg:blur-[1px] group-hover:blur-0'
+              : 'lg:blur-[1.5px] group-hover:blur-0';
 
         const opacityClass = isActive
           ? 'opacity-100'
@@ -181,7 +181,7 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
                     ))}
                   </div>
                 ) : isActive && words.length > 0 ? (
-                  <p className="font-display text-3xl sm:text-5xl font-extrabold leading-[1.18] tracking-tight flex flex-wrap gap-x-[0.26em] gap-y-1">
+                  <p className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold leading-[1.2] tracking-tight flex flex-wrap gap-x-[0.26em] gap-y-1">
                     {words.map((w, wIdx) => {
                       const span = Math.max(80, w.endMs - w.startMs);
                       const rawProgress = (smoothMs - w.startMs) / span;
@@ -220,7 +220,7 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
                     })}
                   </p>
                 ) : (
-                  <p className="font-display text-3xl sm:text-5xl font-extrabold leading-[1.18] tracking-tight text-white">
+                  <p className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold leading-[1.2] tracking-tight text-white">
                     {line.text}
                   </p>
                 )}

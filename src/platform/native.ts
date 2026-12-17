@@ -150,6 +150,8 @@ async function mediaSession() {
   return mediaSessionMod.MediaSession;
 }
 
+let lastBgKey = '';
+
 export async function updateNativeMediaSession(opts: {
   title: string;
   artist: string;
@@ -160,14 +162,18 @@ export async function updateNativeMediaSession(opts: {
   durationSec: number;
 }): Promise<void> {
   if (!isNativeApp()) return;
-  // Keep native Foreground Service + WakeLock + AudioFocus synced with playback state
-  try {
-    const bridge = (window as unknown as {
-      CyanideAndroid?: { setPlaybackState?: (playing: boolean, title: string, artist: string) => void };
-    }).CyanideAndroid;
-    bridge?.setPlaybackState?.(opts.playing, opts.title, opts.artist);
-  } catch {
-    // bridge unavailable
+  // Keep native Foreground Service + WakeLock synced only when state or track changes
+  const bgKey = `${opts.playing ? 1 : 0}|${opts.title}|${opts.artist}`;
+  if (bgKey !== lastBgKey) {
+    lastBgKey = bgKey;
+    try {
+      const bridge = (window as unknown as {
+        CyanideAndroid?: { setPlaybackState?: (playing: boolean, title: string, artist: string) => void };
+      }).CyanideAndroid;
+      bridge?.setPlaybackState?.(opts.playing, opts.title, opts.artist);
+    } catch {
+      // bridge unavailable
+    }
   }
   try {
     const ms = await mediaSession();

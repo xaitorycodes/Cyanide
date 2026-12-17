@@ -90,6 +90,7 @@ export const UnifiedPlayerSheet: React.FC = () => {
     playQueue,
     removeFromQueue,
     moveQueueItem,
+    clearQueue,
     setSleepTimerMinutes,
     updateAudioLab,
     updateAppearance,
@@ -457,8 +458,14 @@ export const UnifiedPlayerSheet: React.FC = () => {
                 : 'max-w-6xl grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-14 items-center min-h-full'
             }`}
           >
-            {/* Left column (in lyrics split: artwork + controls stacked Apple Music style) */}
-            <div className={lyricsPanelOpen ? 'lg:w-[400px] xl:w-[440px] shrink-0 flex flex-col justify-center gap-6 overflow-y-auto no-scrollbar py-2' : 'contents'}>
+            {/* Left column (in lyrics split: desktop side-by-side; hidden on mobile so lyrics take full height) */}
+            <div
+              className={
+                lyricsPanelOpen
+                  ? 'hidden lg:flex lg:w-[390px] xl:w-[430px] shrink-0 flex-col justify-center gap-6 overflow-y-auto no-scrollbar py-2'
+                  : 'contents'
+              }
+            >
               {/* Artwork */}
               <div className="flex flex-col items-center gap-4">
                 <div className={`np-artwork ${isPlaying ? '' : 'is-paused'}`}>
@@ -759,12 +766,30 @@ export const UnifiedPlayerSheet: React.FC = () => {
               </div>
             </div>
 
-            {/* Right column: Apple Music side-by-side lyrics panel */}
+            {/* Right column: Apple Music side-by-side lyrics on desktop, full-screen lyrics on mobile */}
             {lyricsPanelOpen && (
               <div
                 key={`lyrics-side-${currentTrack.id}`}
-                className="animate-panel-enter flex-1 min-w-0 h-full overflow-y-auto pr-1 sm:pr-3 space-y-4 relative"
+                className="animate-panel-enter flex-1 min-w-0 h-full flex flex-col overflow-hidden relative"
               >
+                {/* Compact mobile header while viewing lyrics so playback stays controllable */}
+                <div className="lg:hidden flex items-center gap-3 pb-3 mb-2 border-b border-white/10 shrink-0">
+                  <ArtworkTile track={currentTrack} className="w-11 h-11 shrink-0" roundedClass="rounded-xl" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold text-white truncate">{currentTrack.title}</p>
+                    <p className="text-xs text-white/55 truncate">{currentTrack.artist}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="w-9 h-9 rounded-full bg-white text-black flex items-center justify-center active:scale-90 transition shrink-0"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto pr-1 sm:pr-3 space-y-4 relative">
             {/* Toggle for lyrics options */}
             <div className="sticky top-0 z-20 flex flex-col items-end gap-2 pointer-events-none">
               <div className="pointer-events-auto flex items-center gap-2">
@@ -951,11 +976,20 @@ export const UnifiedPlayerSheet: React.FC = () => {
                 <p className="text-xs text-white/50">Matching exact timestamps for &ldquo;{currentTrack.title}&rdquo;</p>
               </div>
             ) : lyricsLines.length === 0 ? (
-              <div className="liquid-glass rounded-3xl p-12 text-center space-y-3">
-                <p className="font-display text-xl font-bold text-white">No lyrics for this song</p>
+              <div className="liquid-glass rounded-3xl p-8 sm:p-12 text-center space-y-4">
+                <p className="font-display text-xl font-bold text-white">No lyrics found yet</p>
                 <p className="text-sm text-white/55">
-                  Open Options and tap “Find lyrics” to search again.
+                  We couldn&rsquo;t match synced lyrics automatically for this track.
                 </p>
+                <button
+                  type="button"
+                  onClick={handleFetchLrclib}
+                  disabled={fetchingLrc}
+                  className="btn-primary h-10 px-5 text-xs sm:text-sm mx-auto"
+                >
+                  {fetchingLrc ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                  Search lyrics again
+                </button>
               </div>
             ) : (
               <>
@@ -975,6 +1009,7 @@ export const UnifiedPlayerSheet: React.FC = () => {
                 />
               </>
             )}
+                </div>
               </div>
             )}
           </div>
@@ -988,9 +1023,20 @@ export const UnifiedPlayerSheet: React.FC = () => {
 
         {playerSheetTab === 'queue' && (
           <div key="queue-panel" className="animate-panel-enter max-w-3xl mx-auto space-y-3">
-            <div className="flex items-end justify-between px-1">
-              <h3 className="section-title">Up Next</h3>
-              <span className="text-xs text-white/50 font-medium">{queue.length} songs</span>
+            <div className="flex items-center justify-between px-1 gap-3">
+              <div className="flex items-baseline gap-2.5">
+                <h3 className="section-title">Up Next</h3>
+                <span className="text-xs text-white/50 font-medium">{queue.length} songs</span>
+              </div>
+              {queue.length > 1 && (
+                <button
+                  type="button"
+                  onClick={clearQueue}
+                  className="h-8 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-white/75 hover:text-white transition active:scale-95"
+                >
+                  Clear queue
+                </button>
+              )}
             </div>
             <div className="liquid-glass rounded-3xl p-2 space-y-0.5 stagger">
               {queue.map((track, idx) => {

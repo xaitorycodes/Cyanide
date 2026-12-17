@@ -234,6 +234,7 @@ interface YumaContextValue {
   addToQueueEnd: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIdx: number, toIdx: number) => void;
+  clearQueue: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
 
   // Audio Lab & Appearance
@@ -1270,12 +1271,12 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [volume]);
 
-  // Windows media flyout / hardware media keys (System Media Transport Controls).
-  // The YouTube player lives in a cross-origin iframe, so a silent audio element
-  // in this page keeps the media session owned by the app (our title/artwork/handlers).
+  // Windows/macOS/Web media flyout & hardware media keys (System Media Transport Controls).
+  // On Android, native Capacitor MediaSession + BackgroundAudioService handle this instead
+  // (running a second <audio> element in Android WebView competes with the YouTube player).
   const sessionKeeperRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isNativeApp()) return;
     if (!sessionKeeperRef.current) {
       const el = new Audio(createSilentWavUrl());
       el.loop = true;
@@ -1292,7 +1293,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isPlaying, currentTrack]);
 
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !currentTrack) return;
+    if (isNativeApp() || !('mediaSession' in navigator) || !currentTrack) return;
     const artworkList = currentTrack.artworkUrl
       ? [
           { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
@@ -1308,7 +1309,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [currentTrack]);
 
   useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
+    if (isNativeApp() || !('mediaSession' in navigator)) return;
     navigator.mediaSession.playbackState = currentTrack ? (isPlaying ? 'playing' : 'paused') : 'none';
     const set = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
       try {
@@ -1333,7 +1334,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Keep the flyout's timeline in sync (throttled to whole seconds)
   const positionWholeSec = Math.floor(positionSec);
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !currentTrack || !navigator.mediaSession.setPositionState) return;
+    if (isNativeApp() || !('mediaSession' in navigator) || !currentTrack || !navigator.mediaSession.setPositionState) return;
     const duration = currentTrack.durationSec || 0;
     if (duration <= 0) return;
     try {
@@ -1364,7 +1365,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       positionSec: positionSecRef.current,
       durationSec: currentTrack.durationSec,
     });
-  }, [currentTrack, isPlaying]);
+  }, [currentTrack, isPlaying, externalSeekRequest?.seq]);
 
   const nativeHandlersRef = useRef({ togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying });
   nativeHandlersRef.current = { togglePlayPause, nextTrack, prevTrack, seekTo, isPlaying };
@@ -1505,6 +1506,16 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return copy;
     });
   }, []);
+
+  const clearQueue = useCallback(() => {
+    setQueue((prev) => {
+      const cur = prev[currentIndexRef.current];
+      if (!cur) return prev;
+      setCurrentIndex(0);
+      return [cur];
+    });
+    showToast('Cleared upcoming queue');
+  }, [showToast]);
 
   const setSleepTimerMinutes = useCallback(
     (minutes: number | null) => {
@@ -2062,6 +2073,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     addToQueueEnd,
     removeFromQueue,
     moveQueueItem,
+    clearQueue,
     setSleepTimerMinutes,
     audioLab,
     updateAudioLab,
