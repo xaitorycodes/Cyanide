@@ -1,22 +1,58 @@
 package xyz.f00lish.cyanide;
 
+import android.Manifest;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.lang.ref.WeakReference;
 
+/**
+ * Main Capacitor Activity for Cyanide.
+ *
+ * Background playback architecture:
+ * - @capgo/capacitor-media-session runs the single foreground MediaSessionService
+ *   (foregroundServiceType="mediaPlayback") with lock-screen & notification controls.
+ * - MainActivity holds a PARTIAL_WAKE_LOCK while playing, pauses cleanly on
+ *   ACTION_AUDIO_BECOMING_NOISY (headphone/Bluetooth unplug), keeps WebView timers
+ *   and visibility active across onPause/onStop while playing, and requests
+ *   POST_NOTIFICATIONS on Android 13+ so the media notification is visible.
+ * - AudioFocus is intentionally left to Chromium's WebView media renderer so nothing
+ *   steals focus away from active playback.
+ */
 public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "CyanideAudio";
+    private static final int REQ_POST_NOTIFICATIONS = 4202;
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
+
     private volatile boolean audioPlaying = false;
+    private PowerManager.WakeLock wakeLock;
+    private boolean noisyReceiverRegistered = false;
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                Log.d(TAG, "Audio becoming noisy (headphones/Bluetooth disconnected) -> pausing");
+                dispatchAudioCommand("pause");
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -24,11 +60,32 @@ public class MainActivity extends BridgeActivity {
         EdgeToEdge.enable(this);
         activeInstance = new WeakReference<>(this);
 
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Cyanide::PlaybackWakeLock");
+            wakeLock.setReferenceCounted(false);
+        }
+
+        requestNotificationPermissionIfNeeded();
+
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
             WebSettings settings = webView.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
             webView.addJavascriptInterface(new CyanideAndroidBridge(), "CyanideAndroid");
+        }
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                    REQ_POST_NOTIFICATIONS
+                );
+            }
         }
     }
 
@@ -46,12 +103,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
-        try {
-            Intent stop = new Intent(this, BackgroundAudioService.class);
-            stop.setAction(BackgroundAudioService.ACTION_STOP);
-            startService(stop);
-        } catch (Exception ignored) {
-        }
+        releasePlaybackResources();
         super.onDestroy();
     }
 
@@ -63,6 +115,40 @@ public class MainActivity extends BridgeActivity {
             webView.onResume();
             webView.resumeTimers();
             webView.dispatchWindowVisibilityChanged(View.VISIBLE);
+        }
+    }
+
+    private void acquirePlaybackResources() {
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            try {
+                wakeLock.acquire(4 * 60 * 60 * 1000L);
+            } catch (Exception ignored) {
+            }
+        }
+        if (!noisyReceiverRegistered) {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, filter);
+            }
+            noisyReceiverRegistered = true;
+        }
+    }
+
+    private void releasePlaybackResources() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {
+            }
+        }
+        if (noisyReceiverRegistered) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (Exception ignored) {
+            }
+            noisyReceiverRegistered = false;
         }
     }
 
@@ -86,25 +172,10 @@ public class MainActivity extends BridgeActivity {
             Log.d(TAG, "setPlaybackState playing=" + playing + " title=" + title);
             audioPlaying = playing;
             runOnUiThread(() -> {
-                Intent intent = new Intent(MainActivity.this, BackgroundAudioService.class);
                 if (playing) {
-                    intent.setAction(BackgroundAudioService.ACTION_START);
-                    intent.putExtra(BackgroundAudioService.EXTRA_TITLE, title != null ? title : "Cyanide");
-                    intent.putExtra(BackgroundAudioService.EXTRA_ARTIST, artist != null ? artist : "");
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent);
-                        } else {
-                            startService(intent);
-                        }
-                    } catch (Exception ignored) {
-                    }
+                    acquirePlaybackResources();
                 } else {
-                    intent.setAction(BackgroundAudioService.ACTION_STOP);
-                    try {
-                        startService(intent);
-                    } catch (Exception ignored) {
-                    }
+                    releasePlaybackResources();
                 }
             });
         }
