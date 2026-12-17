@@ -171,6 +171,33 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public static void dispatchNativeAudioEvent(String type, double positionSec, double durationSec, boolean playing) {
+        MainActivity activity = activeInstance.get();
+        if (activity == null || activity.isFinishing()) return;
+        activity.runOnUiThread(() -> {
+            WebView webView = activity.getBridge() != null ? activity.getBridge().getWebView() : null;
+            if (webView != null) {
+                String detail = "{\"type\":\"" + type + "\",\"positionSec\":" + positionSec + ",\"durationSec\":" + durationSec + ",\"playing\":" + playing + "}";
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cyanide:native-player', { detail: " + detail + " }));",
+                    null
+                );
+            }
+        });
+    }
+
+    private void sendToNativeAudio(Intent intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && NativeAudioService.ACTION_PLAY_URL.equals(intent.getAction())) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to command NativeAudioService", e);
+        }
+    }
+
     private class CyanideAndroidBridge {
         @JavascriptInterface
         public void setPlaybackState(boolean playing, String title, String artist) {
@@ -182,6 +209,73 @@ public class MainActivity extends BridgeActivity {
                 } else {
                     releasePlaybackResources();
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public void playNativeAudio(String url, String title, String artist, String album, String artworkUrl, double durationSec) {
+            Log.d(TAG, "playNativeAudio title=" + title);
+            audioPlaying = true;
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_PLAY_URL);
+                i.putExtra("url", url);
+                i.putExtra("title", title);
+                i.putExtra("artist", artist);
+                i.putExtra("album", album);
+                i.putExtra("artworkUrl", artworkUrl);
+                i.putExtra("durationSec", durationSec);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseNativeAudio() {
+            audioPlaying = false;
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_PAUSE);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void resumeNativeAudio() {
+            audioPlaying = true;
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_RESUME);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void seekNativeAudio(double positionSec) {
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_SEEK);
+                i.putExtra("positionSec", positionSec);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void setNativeAudioVolume(double volume) {
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_SET_VOLUME);
+                i.putExtra("volume", (float) volume);
+                sendToNativeAudio(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNativeAudio() {
+            audioPlaying = false;
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, NativeAudioService.class);
+                i.setAction(NativeAudioService.ACTION_STOP);
+                sendToNativeAudio(i);
             });
         }
     }

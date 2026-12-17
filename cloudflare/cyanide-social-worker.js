@@ -92,7 +92,13 @@ function clampText(v, max) {
 function isLoopbackCallback(raw) {
   try {
     const u = new URL(raw);
-    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.pathname === '/social/callback';
+    if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.pathname === '/social/callback') {
+      return true;
+    }
+    if (u.protocol === 'https:' && u.hostname === 'f00lish.xyz' && (u.pathname === '/cyanide/' || u.pathname === '/cyanide')) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -166,6 +172,11 @@ async function ensureSchema(env) {
       duration_sec REAL,
       position_sec REAL,
       is_playing INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS cyanide_user_state (
+      user_id TEXT PRIMARY KEY,
+      state_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     )`),
   ]);
@@ -593,6 +604,42 @@ async function route(request, env, url) {
           : 'SELECT u.* FROM cyanide_follows f JOIN cyanide_users u ON u.id = f.followee_id WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT 200';
       const { results } = await env.DB.prepare(sql).bind(target.id).all();
       return json(request, { users: results.map(publicUser) });
+    }
+  }
+
+  if (path === '/sync') {
+    if (!me) return err(request, 401, 'Sign in with Discord to sync your library');
+    if (method === 'GET') {
+      const row = await env.DB.prepare('SELECT state_json, updated_at FROM cyanide_user_state WHERE user_id = ?')
+        .bind(me.id)
+        .first();
+      if (!row) return json(request, { state: null, updatedAt: 0 });
+      try {
+        return json(request, { state: JSON.parse(row.state_json), updatedAt: row.updated_at });
+      } catch {
+        return json(request, { state: null, updatedAt: 0 });
+      }
+    }
+    if (method === 'PUT') {
+      const rawText = await request.text().catch(() => '');
+      if (!rawText || rawText.length > 1_500_000) {
+        return err(request, 413, 'Sync payload too large');
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return err(request, 400, 'Invalid JSON');
+      }
+      if (!parsed || typeof parsed !== 'object') return err(request, 400, 'Invalid sync state');
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO cyanide_user_state (user_id, state_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
+      )
+        .bind(me.id, JSON.stringify(parsed), now)
+        .run();
+      return json(request, { ok: true, updatedAt: now });
     }
   }
 

@@ -151,6 +151,11 @@ async function mediaSession() {
 }
 
 let lastBgKey = '';
+let nativeServiceOwnsMediaSession = false;
+
+export function setNativeServiceOwnsMediaSession(active: boolean): void {
+  nativeServiceOwnsMediaSession = active;
+}
 
 export async function updateNativeMediaSession(opts: {
   title: string;
@@ -162,7 +167,10 @@ export async function updateNativeMediaSession(opts: {
   durationSec: number;
 }): Promise<void> {
   if (!isNativeApp()) return;
-  // Keep native Foreground Service + WakeLock synced only when state or track changes
+  // When NativeAudioService is actively playing a direct stream, it owns the
+  // Android MediaSession & notification card directly (avoid duplicate notifications).
+  if (nativeServiceOwnsMediaSession) return;
+  // Keep native WakeLock synced only when state or track changes
   const bgKey = `${opts.playing ? 1 : 0}|${opts.title}|${opts.artist}`;
   if (bgKey !== lastBgKey) {
     lastBgKey = bgKey;
@@ -197,7 +205,7 @@ export async function updateNativeMediaSession(opts: {
 }
 
 let nativeAudioListenerInstalled = false;
-let nativeAudioHandlersRef: { play: () => void; pause: () => void } | null = null;
+let nativeAudioHandlersRef: { play: () => void; pause: () => void; next: () => void; prev: () => void } | null = null;
 
 export async function setNativeMediaHandlers(handlers: {
   play: () => void;
@@ -207,13 +215,20 @@ export async function setNativeMediaHandlers(handlers: {
   seek: (sec: number) => void;
 }): Promise<void> {
   if (!isNativeApp()) return;
-  nativeAudioHandlersRef = { play: handlers.play, pause: handlers.pause };
+  nativeAudioHandlersRef = {
+    play: handlers.play,
+    pause: handlers.pause,
+    next: handlers.next,
+    prev: handlers.prev,
+  };
   if (!nativeAudioListenerInstalled) {
     nativeAudioListenerInstalled = true;
     window.addEventListener('cyanide:native-audio', (evt) => {
       const cmd = (evt as CustomEvent<string>).detail;
       if (cmd === 'pause') nativeAudioHandlersRef?.pause();
       else if (cmd === 'resume') nativeAudioHandlersRef?.play();
+      else if (cmd === 'next') nativeAudioHandlersRef?.next();
+      else if (cmd === 'prev') nativeAudioHandlersRef?.prev();
     });
   }
   try {

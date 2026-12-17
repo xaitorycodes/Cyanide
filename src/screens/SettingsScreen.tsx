@@ -301,8 +301,8 @@ export const SettingsScreen: React.FC = () => {
             onChange={() => updateAppearance({ autoScrobbleEnabled: !appearance.autoScrobbleEnabled })}
           />
           <ToggleRow
-            title="Discord status"
-            description="Show the current song on your Discord profile."
+            title="Discord & Listening status"
+            description="Broadcast what you're listening to on Discord (desktop) and your Cyanide profile across all devices. Sign in with Discord to cloud-sync playlists, likes, and history."
             checked={appearance.discordPresenceEnabled}
             onChange={() => updateAppearance({ discordPresenceEnabled: !appearance.discordPresenceEnabled })}
           />

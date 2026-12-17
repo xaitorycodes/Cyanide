@@ -96,7 +96,23 @@ function readToken(): string | null {
 }
 
 export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentTrack, isPlaying, positionSec, playTrack, seekTo, togglePlayPause, showToast } = useYuma();
+  const {
+    currentTrack,
+    isPlaying,
+    positionSec,
+    playTrack,
+    seekTo,
+    togglePlayPause,
+    showToast,
+    appearance,
+    likedTrackIds,
+    playlists,
+    history,
+    searchHistory,
+    audioLab,
+    exportCloudState,
+    importCloudState,
+  } = useYuma();
 
   const [token, setToken] = useState<string | null>(() => (typeof window !== 'undefined' ? readToken() : null));
   const [me, setMe] = useState<SocialMe | null>(null);
@@ -188,9 +204,72 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.clearInterval(id);
   }, [me, refreshFriends]);
 
-  // Broadcast current track to followers & listen-along listeners
+  // Capture Discord OAuth token returned to the web app (e.g. https://f00lish.xyz/cyanide/?token=...)
   useEffect(() => {
-    if (!me || !me.showListening) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = params.get('token');
+    const urlErr = params.get('error');
+    if (urlToken) {
+      persistToken(urlToken);
+      showToast('Signed in with Discord — syncing library');
+    } else if (urlErr) {
+      setAuthError(urlErr);
+    }
+    if (urlToken || urlErr) {
+      params.delete('token');
+      params.delete('error');
+      const clean = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', clean);
+    }
+  }, [persistToken, showToast]);
+
+  // Cloud Sync: pull full library, playlists, liked songs, history & settings on Discord login
+  const cloudHydratedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!me) {
+      cloudHydratedForRef.current = null;
+      return;
+    }
+    if (cloudHydratedForRef.current === me.id) return;
+    let cancelled = false;
+    void apiFetch('/sync')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { state?: Record<string, unknown> | null } | null) => {
+        if (cancelled) return;
+        cloudHydratedForRef.current = me.id;
+        if (data?.state) {
+          importCloudState(data.state);
+        }
+      })
+      .catch(() => {
+        cloudHydratedForRef.current = me.id;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [me, apiFetch, importCloudState]);
+
+  // Cloud Sync: push updates automatically while signed in with Discord (debounced)
+  useEffect(() => {
+    if (!me || cloudHydratedForRef.current !== me.id) return;
+    const timer = window.setTimeout(() => {
+      const payload = exportCloudState();
+      void apiFetch('/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [me, likedTrackIds, playlists, history, searchHistory, appearance, audioLab, exportCloudState, apiFetch]);
+
+  // Broadcast current track to followers & listen-along listeners (can be disabled in Settings)
+  useEffect(() => {
+    if (!me || !me.showListening || !appearance.discordPresenceEnabled) {
+      if (me) void apiFetch('/me/now-playing', { method: 'DELETE' }).catch(() => {});
+      return;
+    }
     const sendNowPlaying = () => {
       const t = trackRef.current;
       if (!t?.youtubeVideoId) {
@@ -217,7 +296,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!isPlaying) return;
     const id = window.setInterval(sendNowPlaying, 20_000);
     return () => window.clearInterval(id);
-  }, [me, currentTrack?.id, currentTrack?.youtubeVideoId, isPlaying, apiFetch]);
+  }, [me, appearance.discordPresenceEnabled, currentTrack?.id, currentTrack?.youtubeVideoId, isPlaying, apiFetch]);
 
   // Listen Along sync loop
   useEffect(() => {
@@ -310,6 +389,13 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } finally {
         setSigningIn(false);
       }
+      return;
+    }
+
+    const isHostedSubpathWeb = !window.yumaDesktop && window.location.hostname === 'f00lish.xyz';
+    if (isHostedSubpathWeb) {
+      const webReturn = `${window.location.origin}${window.location.pathname}`;
+      window.location.href = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(webReturn)}`;
       return;
     }
 

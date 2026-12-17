@@ -1,5 +1,28 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useYuma } from '../context/YumaContext';
+import { isNativeApp, setNativeServiceOwnsMediaSession } from '../platform/native';
+
+interface CyanideAndroidNativePlayer {
+  playNativeAudio?: (
+    url: string,
+    title: string,
+    artist: string,
+    album: string,
+    artworkUrl: string,
+    durationSec: number,
+  ) => void;
+  pauseNativeAudio?: () => void;
+  resumeNativeAudio?: () => void;
+  seekNativeAudio?: (positionSec: number) => void;
+  setNativeAudioVolume?: (volume: number) => void;
+  stopNativeAudio?: () => void;
+}
+
+function getNativePlayerBridge(): CyanideAndroidNativePlayer | null {
+  if (!isNativeApp()) return null;
+  const b = (window as unknown as { CyanideAndroid?: CyanideAndroidNativePlayer }).CyanideAndroid;
+  return b && typeof b.playNativeAudio === 'function' ? b : null;
+}
 
 interface YTPlayerInstance {
   loadVideoById: (videoId: string, startSeconds?: number) => void;
@@ -153,6 +176,113 @@ export const YouTubeAudioDeck: React.FC = () => {
   };
 
   const videoId = currentTrack?.youtubeVideoId ?? null;
+  // On Android native app, prefer native MediaPlayer foreground service (true background + One UI media card);
+  // fall back to YouTube IFrame only if direct stream resolution fails for a specific video.
+  const [nativeStreamMode, setNativeStreamMode] = useState<'idle' | 'resolving' | 'native' | 'iframe'>('idle');
+  const nativeStreamVideoRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const bridge = getNativePlayerBridge();
+    if (!bridge || !videoId || !currentTrack) {
+      setNativeStreamMode('idle');
+      setNativeServiceOwnsMediaSession(false);
+      bridge?.stopNativeAudio?.();
+      return;
+    }
+
+    let cancelled = false;
+    nativeStreamVideoRef.current = videoId;
+    setNativeStreamMode('resolving');
+
+    // Pause any fallback iframe while resolving native stream
+    try {
+      playerRef.current?.pauseVideo();
+    } catch {
+      // ignore
+    }
+
+    fetch(`/api/youtube/stream?videoId=${encodeURIComponent(videoId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { url?: string; durationSec?: number } | null) => {
+        if (cancelled) return;
+        if (data?.url) {
+          setNativeStreamMode('native');
+          setNativeServiceOwnsMediaSession(true);
+          if (isPlayingRef.current) {
+            bridge.playNativeAudio?.(
+              data.url,
+              currentTrack.title,
+              currentTrack.artist,
+              currentTrack.album || '',
+              currentTrack.artworkUrl || '',
+              data.durationSec || currentTrack.durationSec || 0,
+            );
+          }
+        } else {
+          setNativeServiceOwnsMediaSession(false);
+          setNativeStreamMode('iframe');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNativeServiceOwnsMediaSession(false);
+          setNativeStreamMode('iframe');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId, currentTrack?.id]);
+
+  // Listen to native Android MediaPlayer events (time, playing, ended, error -> iframe fallback)
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    const onNativeEvt = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ type?: string; positionSec?: number; durationSec?: number; playing?: boolean }>).detail;
+      if (!detail?.type) return;
+      if (detail.type === 'time' || detail.type === 'playing') {
+        onPlayingChangeRef.current(Boolean(detail.playing));
+        if (typeof detail.durationSec === 'number' && detail.durationSec > 10) {
+          onDurationChangeRef.current(detail.durationSec);
+        }
+        if (typeof detail.positionSec === 'number' && detail.positionSec >= 0) {
+          syncExternalPosition(detail.positionSec);
+        }
+      } else if (detail.type === 'ended') {
+        onPlayingChangeRef.current(false);
+        onEndedRef.current();
+      } else if (detail.type === 'error') {
+        onPlayingChangeRef.current(false);
+        setNativeServiceOwnsMediaSession(false);
+        setNativeStreamMode('iframe');
+      }
+    };
+    window.addEventListener('cyanide:native-player', onNativeEvt);
+    return () => window.removeEventListener('cyanide:native-player', onNativeEvt);
+  }, [syncExternalPosition]);
+
+  // Sync play/pause, volume, and seek to NativeAudioService when in native mode
+  useEffect(() => {
+    const bridge = getNativePlayerBridge();
+    if (!bridge || nativeStreamMode !== 'native') return;
+    if (isPlaying) bridge.resumeNativeAudio?.();
+    else bridge.pauseNativeAudio?.();
+  }, [isPlaying, nativeStreamMode]);
+
+  useEffect(() => {
+    const bridge = getNativePlayerBridge();
+    if (!bridge || nativeStreamMode !== 'native') return;
+    bridge.setNativeAudioVolume?.(muted ? 0 : volume);
+  }, [volume, muted, nativeStreamMode]);
+
+  useEffect(() => {
+    const bridge = getNativePlayerBridge();
+    if (!bridge || nativeStreamMode !== 'native' || !externalSeekRequest) return;
+    bridge.seekNativeAudio?.(Math.max(0, externalSeekRequest.sec));
+  }, [externalSeekRequest, nativeStreamMode]);
+
+  const useIframe = !isNativeApp() || nativeStreamMode === 'iframe';
 
   // Fetch SponsorBlock non-music intro segment if enabled
   useEffect(() => {
@@ -183,9 +313,9 @@ export const YouTubeAudioDeck: React.FC = () => {
     return () => controller.abort();
   }, [videoId, appearance.sponsorBlockEnabled]);
 
-  // Initialize YT.Player once when first YouTube track is requested
+  // Initialize YT.Player once when first YouTube track is requested (skipped while Android NativeAudioService handles playback)
   useEffect(() => {
-    if (!videoId || playerRef.current || !hostRef.current) return;
+    if (!useIframe || !videoId || playerRef.current || !hostRef.current) return;
 
     let cancelled = false;
     void loadYouTubeIframeApi().then((YT) => {
@@ -299,7 +429,7 @@ export const YouTubeAudioDeck: React.FC = () => {
     const p = playerRef.current;
     if (!p || !readyRef.current) return;
 
-    if (!videoId) {
+    if (!useIframe || !videoId) {
       activeVideoIdRef.current = null;
       onPlayingChangeRef.current(false);
       p.pauseVideo();
@@ -322,7 +452,7 @@ export const YouTubeAudioDeck: React.FC = () => {
   // Sync play/pause
   useEffect(() => {
     const p = playerRef.current;
-    if (!p || !readyRef.current || !videoId) return;
+    if (!useIframe || !p || !readyRef.current || !videoId) return;
     if (isPlaying) {
       p.playVideo();
     } else {
@@ -350,7 +480,7 @@ export const YouTubeAudioDeck: React.FC = () => {
   // Sync explicit seek requests (including back-to-0 rewind!)
   useEffect(() => {
     const p = playerRef.current;
-    if (!p || !readyRef.current || !videoId || !externalSeekRequest) return;
+    if (!useIframe || !p || !readyRef.current || !videoId || !externalSeekRequest) return;
     try {
       p.seekTo(Math.max(0, externalSeekRequest.sec), true);
       if (isPlayingRef.current) {
@@ -363,7 +493,7 @@ export const YouTubeAudioDeck: React.FC = () => {
 
   // High-precision 80ms position polling while actively playing (for tight Apple Music lyric sync)
   useEffect(() => {
-    if (!videoId || !isPlaying) return;
+    if (!useIframe || !videoId || !isPlaying) return;
     const id = window.setInterval(() => {
       const p = playerRef.current;
       const YT = window.YT;

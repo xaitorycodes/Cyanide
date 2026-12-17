@@ -254,6 +254,8 @@ interface YumaContextValue {
   exportBackupJson: () => string;
   importBackupJson: (raw: string) => boolean;
   resetAllData: () => void;
+  exportCloudState: () => Record<string, unknown>;
+  importCloudState: (snapshot: Record<string, unknown>) => void;
 }
 
 const YumaContext = createContext<YumaContextValue | null>(null);
@@ -1867,6 +1869,76 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [showToast],
   );
 
+  const exportCloudState = useCallback(() => {
+    const referencedIds = new Set<string>(likedTrackIds);
+    playlists.forEach((p) => p.trackIds.forEach((id) => referencedIds.add(id)));
+    history.slice(0, 400).forEach((h) => referencedIds.add(h.trackId));
+    const compactTracks = allTracks
+      .filter((t) => referencedIds.has(t.id))
+      .slice(0, 800)
+      .map((t) => ({ ...t, lyrics: undefined, lrcLyrics: undefined }));
+    return {
+      v: 1,
+      likedTrackIds,
+      playlists,
+      history: history.slice(0, 400),
+      searchHistory: searchHistory.slice(0, 40),
+      appearance,
+      audioLab,
+      tracks: compactTracks,
+    };
+  }, [likedTrackIds, playlists, history, searchHistory, appearance, audioLab, allTracks]);
+
+  const importCloudState = useCallback(
+    (snapshot: Record<string, unknown>) => {
+      if (!snapshot || typeof snapshot !== 'object') return;
+      if (Array.isArray(snapshot.tracks) && snapshot.tracks.length > 0) {
+        registerLiveTracks(snapshot.tracks as Track[]);
+      }
+      if (Array.isArray(snapshot.likedTrackIds)) {
+        const incoming = snapshot.likedTrackIds.filter((id): id is string => typeof id === 'string');
+        setLikedTrackIds((prev) => Array.from(new Set([...prev, ...incoming])));
+      }
+      if (Array.isArray(snapshot.playlists)) {
+        const incomingPls = snapshot.playlists as Playlist[];
+        setPlaylists((prev) => {
+          const byId = new Map(prev.map((p) => [p.id, p]));
+          for (const pl of incomingPls) {
+            if (pl?.id && !byId.has(pl.id)) byId.set(pl.id, pl);
+          }
+          return Array.from(byId.values());
+        });
+      }
+      if (Array.isArray(snapshot.history)) {
+        const incomingHist = snapshot.history as HistoryEntry[];
+        setHistory((prev) => {
+          const seen = new Set(prev.map((h) => `${h.trackId}:${h.playedAt}`));
+          const merged = [...prev];
+          for (const h of incomingHist) {
+            if (!h?.trackId || !h?.playedAt) continue;
+            const k = `${h.trackId}:${h.playedAt}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              merged.push(h);
+            }
+          }
+          return merged.sort((a, b) => b.playedAt - a.playedAt).slice(0, 500);
+        });
+      }
+      if (Array.isArray(snapshot.searchHistory)) {
+        const incomingSearch = snapshot.searchHistory.filter((q): q is string => typeof q === 'string');
+        setSearchHistory((prev) => Array.from(new Set([...prev, ...incomingSearch])).slice(0, 40));
+      }
+      if (snapshot.appearance && typeof snapshot.appearance === 'object') {
+        setAppearance((prev) => ({ ...prev, ...(snapshot.appearance as Partial<AppearanceSettings>) }));
+      }
+      if (snapshot.audioLab && typeof snapshot.audioLab === 'object') {
+        setAudioLab((prev) => ({ ...prev, ...(snapshot.audioLab as Partial<AudioLabSettings>) }));
+      }
+    },
+    [registerLiveTracks],
+  );
+
   const resetAllData = useCallback(() => {
     Object.values(STORAGE_KEYS).forEach((k) => window.localStorage.removeItem(k));
     setPlaylists(INITIAL_PLAYLISTS);
@@ -2096,6 +2168,8 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     exportBackupJson,
     importBackupJson,
     resetAllData,
+    exportCloudState,
+    importCloudState,
   };
 
   return <YumaContext.Provider value={value}>{children}</YumaContext.Provider>;

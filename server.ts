@@ -1252,6 +1252,133 @@ async function startServer() {
     return data;
   }
 
+  // Direct audio-only stream resolver for native Android MediaPlayer background playback
+  const streamUrlCache = new Map<string, { at: number; url: string; mimeType: string; durationSec: number }>();
+  async function resolveDirectAudioStream(videoId: string): Promise<{ url: string; mimeType: string; durationSec: number } | null> {
+    const hit = streamUrlCache.get(videoId);
+    if (hit && Date.now() - hit.at < 45 * 60 * 1000) {
+      return { url: hit.url, mimeType: hit.mimeType, durationSec: hit.durationSec };
+    }
+    const clients = [
+      {
+        host: 'https://www.youtube.com',
+        headers: {
+          'User-Agent': 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+          'X-YouTube-Client-Name': '28',
+          'X-YouTube-Client-Version': '1.65.10',
+        },
+        client: {
+          clientName: 'ANDROID_VR',
+          clientVersion: '1.65.10',
+          deviceMake: 'Oculus',
+          deviceModel: 'Quest 3',
+          osName: 'Android',
+          osVersion: '12L',
+          androidSdkVersion: 32,
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      {
+        host: 'https://www.youtube.com',
+        headers: {
+          'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+          'X-YouTube-Client-Name': '5',
+          'X-YouTube-Client-Version': '20.10.4',
+        },
+        client: {
+          clientName: 'IOS',
+          clientVersion: '20.10.4',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.3.2.22D82',
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      {
+        host: 'https://music.youtube.com',
+        headers: {
+          'User-Agent': 'com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip',
+          'X-YouTube-Client-Name': '21',
+          'X-YouTube-Client-Version': '7.27.52',
+        },
+        client: {
+          clientName: 'ANDROID_MUSIC',
+          clientVersion: '7.27.52',
+          androidSdkVersion: 34,
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+    ];
+
+    for (const c of clients) {
+      try {
+        const res = await fetch(`${c.host}/youtubei/v1/player?prettyPrint=false`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...c.headers },
+          body: JSON.stringify({
+            videoId,
+            context: { client: c.client },
+            contentCheckOk: true,
+            racyCheckOk: true,
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          playabilityStatus?: { status?: string };
+          videoDetails?: { lengthSeconds?: string };
+          streamingData?: {
+            adaptiveFormats?: Array<{
+              url?: string;
+              mimeType?: string;
+              bitrate?: number;
+              approxDurationMs?: string;
+            }>;
+          };
+        };
+        if (data?.playabilityStatus?.status !== 'OK') continue;
+        const formats = (data.streamingData?.adaptiveFormats ?? []).filter(
+          (f) => typeof f.url === 'string' && f.url.startsWith('https://') && typeof f.mimeType === 'string' && f.mimeType.startsWith('audio/'),
+        );
+        if (formats.length === 0) continue;
+        // Prefer audio/mp4 (AAC/m4a) for universal Android MediaPlayer seeking & lowest battery; fallback to Opus/webm
+        const mp4 = formats.filter((f) => f.mimeType!.includes('audio/mp4')).sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+        const anyAudio = formats.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+        const best = mp4[0] ?? anyAudio[0];
+        if (!best?.url) continue;
+        const durationSec =
+          Number(data.videoDetails?.lengthSeconds || 0) ||
+          Math.round(Number(best.approxDurationMs || 0) / 1000) ||
+          0;
+        const result = { url: best.url, mimeType: best.mimeType || 'audio/mp4', durationSec };
+        streamUrlCache.set(videoId, { at: Date.now(), ...result });
+        if (streamUrlCache.size > 150) streamUrlCache.delete(streamUrlCache.keys().next().value as string);
+        return result;
+      } catch {
+        // try next client
+      }
+    }
+    return null;
+  }
+
+  app.get('/api/youtube/stream', async (req: Request, res: Response) => {
+    const videoId = sanitizeShortText(req.query.videoId, 20);
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+      res.status(400).json({ error: 'Invalid videoId' });
+      return;
+    }
+    const resolved = await resolveDirectAudioStream(videoId);
+    if (!resolved) {
+      res.status(404).json({ error: 'Direct audio stream unavailable' });
+      return;
+    }
+    res.json(resolved);
+  });
+
   app.get('/api/catalog/suggest', async (req: Request, res: Response) => {
     const q = sanitizeShortText(req.query.q, 140);
     if (!q) {
