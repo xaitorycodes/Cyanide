@@ -122,7 +122,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onReady }) => {
           />
           <div className="relative w-[76px] h-[76px] rounded-[22px] bg-[#0e1018] border border-white/[0.12] shadow-[0_24px_60px_-14px_rgba(0,0,0,0.95),0_0_40px_-10px_rgba(56,232,255,0.35)] overflow-hidden flex items-center justify-center">
             <img
-              src="/cyanide-icon.png"
+              src={`${import.meta.env.BASE_URL}cyanide-icon.png`}
               alt="Cyanide"
               className="w-full h-full object-cover"
               draggable={false}

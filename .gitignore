@@ -129,6 +129,7 @@ opencode.json
 # Cyanide Node / Vite / Electron build outputs & local secrets (never push secrets to GitHub!)
 node_modules/
 dist/
+dist-web/
 dist-electron/
 release/
 release-win/

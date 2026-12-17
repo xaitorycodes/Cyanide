@@ -96,7 +96,7 @@ export const SettingsScreen: React.FC = () => {
 
   const handleDownloadLogo = async (ext: 'png' | 'ico') => {
     try {
-      const res = await fetch(`/cyanide-icon.${ext}`);
+      const res = await fetch(`${import.meta.env.BASE_URL}cyanide-icon.${ext}`);
       if (!res.ok) throw new Error('Failed');
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -420,7 +420,7 @@ export const SettingsScreen: React.FC = () => {
           }
         >
           <div className="flex items-center gap-4 px-5 py-4">
-            <img src="/cyanide-icon.png" alt="Cyanide" className="w-11 h-11 rounded-xl object-cover shadow-lg" />
+            <img src={`${import.meta.env.BASE_URL}cyanide-icon.png`} alt="Cyanide" className="w-11 h-11 rounded-xl object-cover shadow-lg" />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-white">Cyanide</p>
               <p className="text-xs text-white/45">Music player for Windows</p>

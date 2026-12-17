@@ -1302,7 +1302,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
           { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
           { src: currentTrack.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
         ]
-      : [{ src: new URL('/cyanide-icon.png', window.location.href).href, sizes: '512x512', type: 'image/png' }];
+      : [{ src: new URL(`${import.meta.env.BASE_URL}cyanide-icon.png`, window.location.origin).href, sizes: '512x512', type: 'image/png' }];
     navigator.mediaSession.metadata = new MediaMetadata({
       title: currentTrack.title,
       artist: currentTrack.artist,

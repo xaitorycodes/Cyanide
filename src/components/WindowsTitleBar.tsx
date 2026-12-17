@@ -114,7 +114,7 @@ export const WindowsTitleBar: React.FC = () => {
             aria-label="Cyanide Home"
           >
             <img
-              src="/cyanide-icon.png"
+              src={`${import.meta.env.BASE_URL}cyanide-icon.png`}
               alt=""
               className="w-7 h-7 rounded-lg object-cover shadow-md shadow-cyan-500/15 shrink-0"
             />

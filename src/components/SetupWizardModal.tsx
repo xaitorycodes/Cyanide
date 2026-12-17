@@ -191,7 +191,7 @@ export const SetupWizardModal: React.FC = () => {
         <div className="px-7 pt-6 pb-4 flex items-start justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             <img
-              src="/cyanide-icon.png"
+              src={`${import.meta.env.BASE_URL}cyanide-icon.png`}
               alt="Cyanide"
               className="w-12 h-12 rounded-2xl object-cover ring-1 ring-white/15 shadow-lg shrink-0"
             />
