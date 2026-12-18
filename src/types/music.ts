@@ -1,5 +1,9 @@
 export type AudioSourceKind = 'flac' | 'yt_music' | 'spotify' | 'local';
 
+export type AudioQualityTier = 'standard' | 'high' | 'cd_lossless' | 'hi_res' | 'max';
+
+export type LosslessProviderId = 'qobuz' | 'subsonic' | 'custom_http';
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type TransitionMode = 'off' | 'crossfade' | 'automix' | 'crossmix';
@@ -78,6 +82,22 @@ export interface Track {
   localObjectUrl?: string;
   fileSizeBytes?: number;
   isAiGenerated?: boolean;
+  channels?: number;
+  isLossless?: boolean;
+  isrc?: string;
+  trackNumber?: number;
+  discNumber?: number;
+  localFilePath?: string;
+  safUri?: string;
+  folderId?: string;
+  contentHash?: string;
+  unavailable?: boolean;
+  losslessProvider?: string;
+  losslessMatchScore?: number;
+  fallbackReason?: string;
+  qualityLabel?: string;
+  downloadedFilePath?: string;
+  downloadedIsLossless?: boolean;
 }
 
 export interface Playlist {
@@ -153,10 +173,14 @@ export interface AudioLabSettings {
   spatialWidth: number;
   loudnessEnabled: boolean;
   loudnessDb: number;
+  loudnessTargetLufs?: number;
   eightDEnabled: boolean;
   eightDSpeedHz: number;
   tempo: number;
   pitchSemitones: number;
+  preservePitch?: boolean;
+  qualityTier?: AudioQualityTier;
+  autoLosslessMatch?: boolean;
   transitionMode: TransitionMode;
   crossfadeDurationSec: number;
   crossmixStyleId: string;
@@ -169,6 +193,9 @@ export interface AudioLabSettings {
   stageSources: StageSource[];
   lyricsSyncOffsetMs: number;
 }
+
+export type DiscordStatusDisplayMode = 'artist' | 'song' | 'app';
+export type DiscordActivityLayout = 'artist_first' | 'song_first';
 
 export interface AppearanceSettings {
   dynamicTheme: boolean;
@@ -184,6 +211,12 @@ export interface AppearanceSettings {
   autoScrobbleEnabled: boolean;
   discordRpcEnabled: boolean;
   discordPresenceEnabled: boolean;
+  discordStatusDisplay?: DiscordStatusDisplayMode;
+  discordActivityLayout?: DiscordActivityLayout;
+  discordShowAlbum?: boolean;
+  discordShowTimestamps?: boolean;
+  discordShowButton?: boolean;
+  lowDataMode?: boolean;
 }
 
 export interface IntegrationsStatus {
@@ -193,6 +226,7 @@ export interface IntegrationsStatus {
   spotifyOAuth?: boolean;
   /** Spotify rejects this app's API calls (developer account has no Premium) */
   spotifyBlocked?: boolean;
+  audd?: boolean;
   discord: boolean;
   listenbrainz: boolean;
   yumaScrobbler: boolean;
@@ -200,6 +234,106 @@ export interface IntegrationsStatus {
   lrclib: boolean;
   sponsorblock: boolean;
   musicTogether: boolean;
+  directAudioProxy?: boolean;
+  localLibrary?: boolean;
+  losslessEngine?: boolean;
+  serverDownloads?: boolean;
+}
+
+export interface LocalFolderEntry {
+  id: string;
+  path: string;
+  name: string;
+  platform: 'desktop' | 'android_saf' | 'web';
+  trackCount: number;
+  addedAt: number;
+  lastScannedAt: number;
+  available: boolean;
+  error?: string;
+}
+
+export interface LosslessProviderStatus {
+  id: LosslessProviderId;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  configured: boolean;
+  authenticated: boolean;
+  qualityTier: AudioQualityTier;
+  baseUrl?: string;
+  username?: string;
+  appId?: string;
+  hasSecret?: boolean;
+  hasToken?: boolean;
+  health: 'unknown' | 'healthy' | 'degraded' | 'error';
+  lastError?: string | null;
+  lastCheckedAt?: number | null;
+  requirementsHint: string;
+}
+
+export interface DownloadTaskState {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl?: string;
+  status: 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled';
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  filePath?: string;
+  codecLabel: string;
+  sampleRateHz: number;
+  bitDepth: number;
+  channels?: number;
+  isLossless: boolean;
+  qualityLabel: string;
+  provider?: string;
+  sourceUrl?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface ResolvedAudioQuality {
+  matched: boolean;
+  streamToken?: string;
+  proxyUrl?: string;
+  codec: string;
+  sampleRateHz: number;
+  bitDepth: number;
+  channels: number;
+  bitrateKbps: number;
+  isLossless: boolean;
+  provider: string;
+  matchScore: number;
+  qualityTier: AudioQualityTier;
+  downgradeNote?: string;
+  fallbackReason?: string;
+  coverArtUrl?: string;
+}
+
+export type PlaybackEngineKind =
+  | 'web_audio_dual_deck'
+  | 'android_native'
+  | 'youtube_iframe'
+  | 'electron_iframe_dsp'
+  | 'idle';
+
+export interface AudioCapabilities {
+  platform: 'windows' | 'mac' | 'android' | 'web';
+  engine: PlaybackEngineKind;
+  source: AudioSourceKind | 'none';
+  gapless: boolean;
+  crossfade: boolean;
+  equalizer: boolean;
+  loudnessNormalization: boolean;
+  loudnessMode: 'metadata_lufs' | 'dynamic_fallback' | 'unsupported';
+  playbackSpeed: boolean;
+  speedRange: [number, number];
+  independentPitch: boolean;
+  varispeedPitch: boolean;
+  reverbAndSpatial: boolean;
+  reasons: Partial<Record<'gapless' | 'crossfade' | 'equalizer' | 'loudness' | 'pitch' | 'fx', string>>;
 }
 
 export interface ConnectedAccountProfile {
@@ -219,6 +353,11 @@ export interface DiscordPresencePayload {
   videoId?: string;
   positionSec?: number;
   durationSec?: number;
+  statusDisplay?: DiscordStatusDisplayMode;
+  activityLayout?: DiscordActivityLayout;
+  showAlbum?: boolean;
+  showTimestamps?: boolean;
+  showButton?: boolean;
 }
 
 export interface DiscordDesktopStatus {
@@ -241,6 +380,9 @@ export interface YumaDesktopBridge {
   connectDiscord?: () => Promise<DiscordDesktopStatus>;
   disconnectDiscord?: () => Promise<DiscordDesktopStatus>;
   getDiscordDiagnostics?: () => Promise<Record<string, unknown> | null>;
+  getDeviceInfo?: () => Promise<{ name: string; type: 'desktop'; platform: string }>;
+  getAudioOutputInfo?: () => Promise<{ name: string; type: 'bluetooth' | 'wired' } | null>;
+  openBluetoothSettings?: () => Promise<boolean>;
   getSecureAuth?: () => Promise<string | null>;
   setSecureAuth?: (json: string) => Promise<{ ok: boolean; backend: string }>;
   clearSecureAuth?: () => Promise<boolean>;
@@ -255,6 +397,9 @@ export interface YumaDesktopBridge {
   getUpdateState?: () => Promise<AppUpdateState>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   onUpdateStatus?: (callback: (status: AppUpdateState) => void) => () => void;
+  pickMusicFolders?: () => Promise<string[]>;
+  pickMusicFiles?: () => Promise<string[]>;
+  pickDownloadDir?: () => Promise<string | null>;
 }
 
 export interface AppUpdateState {

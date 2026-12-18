@@ -236,20 +236,22 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                     <p className="px-3 py-1 text-[10px] uppercase tracking-wider text-white/40">
                       Add to Playlist
                     </p>
-                    {playlists.slice(0, 4).map((pl) => (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => {
-                          addTrackToPlaylist(pl.id, track.id);
-                          setMenuOpen(false);
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-white/10 text-xs text-white/80 truncate"
-                      >
-                        <PlusCircle className="w-3.5 h-3.5 shrink-0 text-white/50" />
-                        <span className="truncate">{pl.name}</span>
-                      </button>
-                    ))}
+                    <div className="max-h-48 overflow-y-auto">
+                      {playlists.map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            addTrackToPlaylist(pl.id, track.id);
+                            setMenuOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-white/10 text-xs text-white/80 truncate"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5 shrink-0 text-white/50" />
+                          <span className="truncate">{pl.name}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 <div className="border-t border-white/10 pt-1 mt-1">

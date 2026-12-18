@@ -4,6 +4,13 @@
  * episodes are filtered out.
  */
 
+import { isOfficialMusicVideoTitle } from './trackMatcher.ts';
+import {
+  extractContinuationToken,
+  extractInnerTubeLibraryPlaylists,
+  type DiscoveredYouTubePlaylist,
+} from './playlistSync.ts';
+
 const YTM_CONTEXT = {
   client: { clientName: 'WEB_REMIX', clientVersion: '1.20250317.01.00', hl: 'en', gl: 'US' },
 };
@@ -31,6 +38,7 @@ export interface CatalogItem {
   durationSec?: number;
   artworkUrl?: string;
   explicit?: boolean;
+  videoType?: 'atv' | 'omv' | 'ugc';
 }
 
 type Runs = { runs?: Array<{ text?: string; navigationEndpoint?: Record<string, unknown> }> };
@@ -42,14 +50,19 @@ const BROWSE_ID = /^[A-Za-z0-9_-]{2,80}$/;
 async function ytmPost(
   endpoint: 'search' | 'browse' | 'music/get_search_suggestions',
   body: Json,
+  accessToken?: string,
 ): Promise<Json | null> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Origin: 'https://music.youtube.com',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  };
+  if (accessToken) {
+    headers['Authorization'] = `Bearer ${accessToken}`;
+  }
   const res = await fetch(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: 'https://music.youtube.com',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    },
+    headers,
     body: JSON.stringify({ context: YTM_CONTEXT, ...body }),
     signal: AbortSignal.timeout(9000),
   });
@@ -106,6 +119,34 @@ function linkedRun(runs: Runs | undefined, type: 'ARTIST' | 'ALBUM'): { name: st
 
 const IS_PODCAST = /PODCAST|EPISODE|AUDIOBOOK/;
 
+function musicVideoTypeOf(node: unknown): string {
+  const n = node as
+    | {
+        musicVideoType?: string;
+        watchEndpoint?: {
+          watchEndpointMusicSupportedConfigs?: {
+            watchEndpointMusicConfig?: { musicVideoType?: string };
+          };
+        };
+      }
+    | undefined;
+  return (
+    n?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType ??
+    n?.musicVideoType ??
+    ''
+  );
+}
+
+function resolveCatalogVideoType(title: string, parts: string[], rawType: string): 'atv' | 'omv' | 'ugc' {
+  if (rawType === 'MUSIC_VIDEO_TYPE_OMV' || parts.some((p) => /^Video$/i.test(p)) || isOfficialMusicVideoTitle(title)) {
+    return 'omv';
+  }
+  if (rawType === 'MUSIC_VIDEO_TYPE_ATV') {
+    return 'atv';
+  }
+  return 'ugc';
+}
+
 function parseListItem(r: Json, fallbackArtwork?: string, fallbackAlbum?: { name: string; id: string }): CatalogItem | null {
   const cols = (r.flexColumns as Array<{ musicResponsiveListItemFlexColumnRenderer?: { text?: Runs } }>) ?? [];
   const col = (i: number) => cols[i]?.musicResponsiveListItemFlexColumnRenderer?.text;
@@ -142,7 +183,16 @@ function parseListItem(r: Json, fallbackArtwork?: string, fallbackAlbum?: { name
     const albumLink = linkedRun(subtitleRuns, 'ALBUM') ?? fallbackAlbum;
     const cleanParts = parts.filter((p) => !/^(Song|Video)$/i.test(p) && !/views?$|plays?$/i.test(p));
     const durationSec = parseDuration(fixedText) ?? parseDuration(cleanParts[cleanParts.length - 1] ?? '');
-    const artist = artistLink?.name ?? cleanParts[0];
+    const rawArtist = artistLink?.name ?? cleanParts[0];
+    const artist = rawArtist ? rawArtist.replace(/\s*-\s*Topic$/i, '').trim() : undefined;
+    const overlayPlayNav = (
+      r.overlay as
+        | { musicItemThumbnailOverlayRenderer?: { content?: { musicPlayButtonRenderer?: { playNavigationEndpoint?: unknown } } } }
+        | undefined
+    )?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint;
+    const col0Endpoint = col(0)?.runs?.[0]?.navigationEndpoint;
+    const rawVideoType = musicVideoTypeOf(overlayPlayNav) || musicVideoTypeOf(nav) || musicVideoTypeOf(col0Endpoint);
+    const videoType = resolveCatalogVideoType(title, parts, rawVideoType);
     return {
       kind: 'song',
       id: videoId,
@@ -155,6 +205,7 @@ function parseListItem(r: Json, fallbackArtwork?: string, fallbackAlbum?: { name
       durationSec,
       artworkUrl: artwork ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       explicit,
+      videoType,
     };
   }
 
@@ -195,7 +246,11 @@ function parseTwoRowItem(r: Json): CatalogItem | null {
   const watchId = (nav as { watchEndpoint?: { videoId?: string } } | undefined)?.watchEndpoint?.videoId;
   if (watchId && VIDEO_ID.test(watchId)) {
     const artistLink = linkedRun(subtitleRuns, 'ARTIST');
-    return { kind: 'song', id: watchId, title, subtitle, artist: artistLink?.name ?? subtitle.split('\u2022')[0]?.trim(), artistId: artistLink?.id, artworkUrl: artwork };
+    const rawArtist = artistLink?.name ?? subtitle.split('\u2022')[0]?.trim();
+    const artist = rawArtist ? rawArtist.replace(/\s*-\s*Topic$/i, '').trim() : undefined;
+    const parts = subtitle.split('\u2022').map((s) => s.trim()).filter(Boolean);
+    const videoType = resolveCatalogVideoType(title, parts, musicVideoTypeOf(nav));
+    return { kind: 'song', id: watchId, title, subtitle, artist, artistId: artistLink?.id, artworkUrl: artwork, videoType };
   }
   const browseId = browseIdOf(nav);
   if (!browseId) return null;
@@ -232,11 +287,22 @@ function collectItems(node: unknown, opts: { fallbackArtwork?: string; fallbackA
   return out;
 }
 
+function preferTopicSongs(items: CatalogItem[]): CatalogItem[] {
+  const nonOmv = items.filter((i) => i.kind !== 'song' || i.videoType !== 'omv');
+  const pool = nonOmv.length > 0 ? nonOmv : items;
+  return [...pool].sort((a, b) => {
+    const rank = (x: CatalogItem) => (x.videoType === 'atv' ? 0 : x.videoType === 'omv' ? 2 : 1);
+    return rank(a) - rank(b);
+  });
+}
+
 export async function searchCatalog(query: string, kind: keyof typeof YTM_SEARCH_FILTERS, limit = 20): Promise<CatalogItem[]> {
   const data = await ytmPost('search', { query, params: decodeURIComponent(YTM_SEARCH_FILTERS[kind]) });
   if (!data) return [];
   const want: CatalogKind = kind === 'songs' || kind === 'videos' ? 'song' : (kind.slice(0, -1) as CatalogKind);
-  return collectItems(data).filter((i) => i.kind === want).slice(0, limit);
+  const filtered = collectItems(data).filter((i) => i.kind === want);
+  const ranked = kind === 'songs' ? preferTopicSongs(filtered) : filtered;
+  return ranked.slice(0, limit);
 }
 
 export interface SearchSuggestionsResult {
@@ -279,7 +345,7 @@ export async function getSearchSuggestions(input: string): Promise<SearchSuggest
     }
     if (o.musicResponsiveListItemRenderer && typeof o.musicResponsiveListItemRenderer === 'object') {
       const parsed = parseListItem(o.musicResponsiveListItemRenderer as Json);
-      if (parsed) {
+      if (parsed && !(parsed.kind === 'song' && parsed.videoType === 'omv')) {
         const key = `${parsed.kind}:${parsed.id}`;
         if (!seenItems.has(key)) {
           seenItems.add(key);
@@ -405,6 +471,85 @@ export async function getPlaylist(browseId: string) {
   };
 }
 
+/**
+ * Fetches all playlists in a signed-in user's YouTube Music library (`FEmusic_liked_playlists`),
+ * following continuation tokens so both owned and saved playlists are discovered.
+ */
+export async function getAuthenticatedLibraryPlaylists(
+  accessToken: string,
+  maxPages = 15,
+): Promise<DiscoveredYouTubePlaylist[]> {
+  if (!accessToken) return [];
+  const all: DiscoveredYouTubePlaylist[] = [];
+  const seenIds = new Set<string>();
+  const seenTokens = new Set<string>();
+
+  let pageData = await ytmPost('browse', { browseId: 'FEmusic_liked_playlists' }, accessToken).catch(() => null);
+  for (let page = 0; page < maxPages && pageData; page++) {
+    const parsed = extractInnerTubeLibraryPlaylists(pageData);
+    for (const pl of parsed.playlists) {
+      if (!seenIds.has(pl.id)) {
+        seenIds.add(pl.id);
+        all.push(pl);
+      }
+    }
+    const nextToken = parsed.continuation;
+    if (!nextToken || seenTokens.has(nextToken)) break;
+    seenTokens.add(nextToken);
+    pageData = await ytmPost('browse', { continuation: nextToken }, accessToken).catch(() => null);
+  }
+  return all;
+}
+
+/**
+ * Fetches tracks for a YouTube Music playlist across continuation pages (using the signed-in user's
+ * token first for private/saved library playlists, falling back to public InnerTube browse).
+ */
+export async function getPlaylistAllTracks(
+  browseId: string,
+  accessToken?: string,
+  maxPages = 10,
+) {
+  const id =
+    browseId === 'LM' || browseId === 'LL' || browseId.startsWith('VL') ? browseId : `VL${browseId}`;
+  let usedToken = accessToken;
+  let data = usedToken ? await ytmPost('browse', { browseId: id }, usedToken).catch(() => null) : null;
+  if (!data) {
+    usedToken = undefined;
+    data = await ytmPost('browse', { browseId: id }).catch(() => null);
+  }
+  if (!data) return null;
+
+  const header = findHeader(data);
+  const allTracks: CatalogItem[] = [];
+  const seenSongIds = new Set<string>();
+  const seenTokens = new Set<string>();
+
+  let pageData: Json | null = data;
+  for (let page = 0; page < maxPages && pageData; page++) {
+    const pageTracks = collectItems(pageData).filter((i) => i.kind === 'song');
+    for (const tr of pageTracks) {
+      if (!seenSongIds.has(tr.id)) {
+        seenSongIds.add(tr.id);
+        allTracks.push(tr);
+      }
+    }
+    const nextToken = extractContinuationToken(pageData);
+    if (!nextToken || seenTokens.has(nextToken)) break;
+    seenTokens.add(nextToken);
+    pageData = await ytmPost('browse', { continuation: nextToken }, usedToken).catch(() => null);
+  }
+
+  return {
+    id: browseId,
+    title: header?.title ?? 'Playlist',
+    subtitle: header?.subtitle ?? '',
+    description: header?.description ?? '',
+    artworkUrl: header?.artworkUrl ?? allTracks[0]?.artworkUrl,
+    tracks: allTracks,
+  };
+}
+
 export async function getArtist(browseId: string) {
   const data = await ytmPost('browse', { browseId });
   if (!data) return null;
@@ -416,7 +561,7 @@ export async function getArtist(browseId: string) {
     subtitle: header?.subtitle ?? '',
     description: header?.description ?? '',
     artworkUrl: header?.artworkUrl,
-    topSongs: items.filter((i) => i.kind === 'song').slice(0, 10),
+    topSongs: preferTopicSongs(items.filter((i) => i.kind === 'song')).slice(0, 10),
     albums: items.filter((i) => i.kind === 'album').slice(0, 20),
     related: items.filter((i) => i.kind === 'artist' && i.id !== browseId).slice(0, 12),
     playlists: items.filter((i) => i.kind === 'playlist').slice(0, 10),

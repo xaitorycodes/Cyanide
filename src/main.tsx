@@ -9,6 +9,7 @@ if (isNativeApp()) {
   // Android: route API calls to the on-device server; no service worker
   installNativeFetchBridge();
   document.documentElement.classList.add('is-native-app');
+  document.documentElement.dataset.platform = 'android';
 } else {
   // When hosted under a subpath (e.g. https://f00lish.xyz/cyanide/), prefix app-local
   // /api/* requests with the subpath while keeping root /api/social/* and /api/cyanide/* intact.

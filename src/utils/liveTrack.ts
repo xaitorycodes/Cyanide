@@ -1,4 +1,5 @@
 import type { Track } from '../types/music';
+import { sanitizeAlbumName } from './albumSanitizer';
 
 export interface LiveTrackPayload {
   id: string;
@@ -39,7 +40,7 @@ export function livePayloadToTrack(item: LiveTrackPayload): Track {
     id: item.id,
     title: item.title,
     artist: item.artist,
-    album: item.album || item.title,
+    album: sanitizeAlbumName(item.album),
     year: item.year ?? new Date().getFullYear(),
     durationSec: item.durationSec > 0 ? item.durationSec : 200,
     bpm: 118,

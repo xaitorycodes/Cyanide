@@ -287,7 +287,7 @@ export const TogetherScreen: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <form
             onSubmit={handleCreateRoom}
-            className="liquid-glass rounded-3xl p-6 space-y-5 animate-panel-enter"
+            className="liquid-glass rounded-3xl p-6 space-y-5"
             style={{ ['--i' as string]: 1 } as React.CSSProperties}
           >
             <div className="flex items-center gap-3">
@@ -337,7 +337,7 @@ export const TogetherScreen: React.FC = () => {
 
           <form
             onSubmit={handleJoinRoom}
-            className="liquid-glass rounded-3xl p-6 space-y-5 flex flex-col justify-between animate-panel-enter"
+            className="liquid-glass rounded-3xl p-6 space-y-5 flex flex-col justify-between"
             style={{ ['--i' as string]: 2 } as React.CSSProperties}
           >
             <div className="space-y-5">
@@ -375,7 +375,7 @@ export const TogetherScreen: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 space-y-5 animate-panel-enter" style={{ ['--i' as string]: 1 } as React.CSSProperties}>
+          <div className="lg:col-span-7 space-y-5" style={{ ['--i' as string]: 1 } as React.CSSProperties}>
             <div className="liquid-glass rounded-3xl p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
@@ -459,7 +459,7 @@ export const TogetherScreen: React.FC = () => {
           </div>
 
           <div
-            className="lg:col-span-5 liquid-glass rounded-3xl p-5 flex flex-col h-[420px] animate-panel-enter"
+            className="lg:col-span-5 liquid-glass rounded-3xl p-5 flex flex-col h-[420px]"
             style={{ ['--i' as string]: 2 } as React.CSSProperties}
           >
             <div className="pb-3 border-b border-white/[0.08] flex items-center justify-between">

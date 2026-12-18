@@ -14,13 +14,23 @@
   },
   "files": [
     "dist/**/*",
+    "!dist/nodejs/**/*",
     "dist-electron/**/*",
     "electron/**/*",
     "public/cyanide-icon.ico",
     "public/cyanide-icon.png",
     "package.json",
     "!node_modules/vite/**/*",
-    "!node_modules/typescript/**/*"
+    "!node_modules/typescript/**/*",
+    "!node_modules/@capawesome/**/*",
+    "!node_modules/@capacitor/**/*",
+    "!node_modules/@esbuild/**/*",
+    "!node_modules/esbuild/**/*",
+    "!node_modules/@rollup/**/*",
+    "!node_modules/rollup/**/*",
+    "!node_modules/tsx/**/*",
+    "!node_modules/vite-plugin-pwa/**/*",
+    "!node_modules/workbox-*/**/*"
   ],
   "win": {
     "artifactName": "Cyanide-Setup-${version}-${arch}.${ext}",

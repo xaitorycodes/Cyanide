@@ -22,6 +22,7 @@ import { CatalogNavProvider, useCatalogNav } from './context/CatalogNavContext';
 import { SocialProvider, useSocial } from './context/SocialContext';
 import { useFollowedArtists } from './hooks/useFollowedArtists';
 import type { NavTab, Track } from './types/music';
+import { isNativeApp } from './platform/native';
 import { WindowsTitleBar } from './components/WindowsTitleBar';
 import { MiniPlayerBar } from './components/MiniPlayerBar';
 import { UnifiedPlayerSheet } from './components/UnifiedPlayerSheet';
@@ -90,6 +91,19 @@ const MOBILE_MORE_TABS: NavItem[] = [
 const AmbientBackdrop: React.FC = () => {
   const { appearance, activeAccentColor, activeSecondaryColor, currentTrack } = useYuma();
   if (appearance.pureBlack) return null;
+
+  if (isNativeApp()) {
+    return (
+      <div
+        className="pointer-events-none fixed inset-0 z-0"
+        aria-hidden
+        style={{
+          background: `radial-gradient(circle at 20% 0%, ${activeAccentColor}26 0%, transparent 55%), radial-gradient(circle at 85% 95%, ${activeSecondaryColor}1f 0%, transparent 52%), #06070a`,
+        }}
+      />
+    );
+  }
+
   const art = appearance.canvasBackdrop ? currentTrack?.artworkUrl : undefined;
 
   return (
@@ -416,7 +430,7 @@ const YumaDesktopShell: React.FC = () => {
 
           <div
             key={catalogRoute ? `${catalogRoute.kind}-${catalogRoute.id}` : activeTab}
-            className="relative max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-9 pt-5 sm:pt-6 pb-10 sm:pb-14 animate-view-enter"
+            className="relative max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-9 pt-5 sm:pt-6 pb-10 sm:pb-14"
           >
             {catalogRoute ? (
               <CatalogDetailScreen route={catalogRoute} />

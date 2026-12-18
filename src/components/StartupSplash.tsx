@@ -39,7 +39,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onReady }) => {
         try {
           await fetch('/api/integrations/status', { signal: ctrl.signal });
         } catch {
-          // Offline or still warming — allow entering the app cleanly
+          // Offline or still warming; allow entering the app cleanly
         } finally {
           window.clearTimeout(timeout);
         }

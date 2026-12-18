@@ -95,6 +95,7 @@ export function installNativeFetchBridge(): void {
       }
     }
 
+    const isLongSync = localUrl.includes('/user-playlists');
     const res = await CapacitorHttp.request({
       url: localUrl,
       method,
@@ -102,7 +103,7 @@ export function installNativeFetchBridge(): void {
       data,
       responseType: 'text',
       connectTimeout: 15_000,
-      readTimeout: 30_000,
+      readTimeout: isLongSync ? 120_000 : 30_000,
     });
 
     const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? null);
@@ -118,6 +119,7 @@ export function installNativeFetchBridge(): void {
  * and resolves once `isDone()` reports success or the user closes the browser.
  */
 export async function openNativeAuth(url: string, isDone: () => Promise<boolean>): Promise<'success' | 'closed'> {
+  await waitForLocalServer();
   const { Browser } = await import('@capacitor/browser');
   let closed = false;
   const handle = await Browser.addListener('browserFinished', () => {
@@ -172,6 +174,373 @@ interface CyanideAndroidBridge {
   setSecureAuth?: (json: string) => boolean;
   getSecureAuth?: () => string;
   clearSecureAuth?: () => boolean;
+  consumePendingDiscordAuth?: () => string;
+  consumePendingProviderOAuth?: () => string;
+  setDiscordSdkToken?: (applicationId: string, accessToken: string) => void;
+  clearDiscordSdkToken?: () => void;
+  setDiscordPresenceEnabled?: (enabled: boolean) => void;
+  setDiscordDisplayOptions?: (statusDisplay: string, activityLayout: string, showAlbum: boolean, showTimestamps: boolean) => void;
+  getDiscordSdkStatus?: () => string;
+  getConnectedAudioOutput?: () => string;
+  openBluetoothSettings?: () => void;
+}
+
+export interface ConnectedAudioOutputInfo {
+  name: string;
+  type: 'bluetooth' | 'wired';
+}
+
+export function getAndroidConnectedAudioOutput(): ConnectedAudioOutputInfo | null {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = getAndroidBridge()?.getConnectedAudioOutput?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ConnectedAudioOutputInfo> | null;
+    if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
+      return {
+        name: parsed.name.trim(),
+        type: parsed.type === 'wired' ? 'wired' : 'bluetooth',
+      };
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return null;
+}
+
+export function openNativeBluetoothSettings(): boolean {
+  if (!isNativeApp()) return false;
+  try {
+    const bridge = getAndroidBridge();
+    if (bridge?.openBluetoothSettings) {
+      bridge.openBluetoothSettings();
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export interface NativeOAuthResult {
+  outcome: 'success' | 'error' | 'closed';
+  token?: string | null;
+  refreshToken?: string | null;
+  error?: string | null;
+}
+
+export function consumePendingNativeDiscordAuth(): NativeOAuthResult | null {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = getAndroidBridge()?.consumePendingDiscordAuth?.();
+    if (!raw) return null;
+    const detail = JSON.parse(raw) as {
+      token?: string | null;
+      refreshToken?: string | null;
+      error?: string | null;
+      cancelled?: boolean;
+    };
+    if (detail?.token && !detail?.error) {
+      return { outcome: 'success', token: detail.token, refreshToken: detail.refreshToken ?? null };
+    }
+    if (detail?.error) {
+      return { outcome: 'error', error: detail.error };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export interface NativeProviderOAuthPayload {
+  provider: 'google' | 'spotify';
+  code?: string | null;
+  state?: string | null;
+  error?: string | null;
+}
+
+export function consumePendingNativeProviderOAuth(): NativeProviderOAuthPayload | null {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = getAndroidBridge()?.consumePendingProviderOAuth?.();
+    if (!raw) return null;
+    const detail = JSON.parse(raw) as Partial<NativeProviderOAuthPayload>;
+    if (detail?.provider === 'google' || detail?.provider === 'spotify') {
+      return {
+        provider: detail.provider,
+        code: detail.code ?? null,
+        state: detail.state ?? null,
+        error: detail.error ?? null,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Opens Google/Spotify sign-in in Chrome Custom Tabs on Android and completes the
+ * code exchange cleanly as soon as the `cyanide://oauth/<provider>` deep link wakes Cyanide.
+ */
+export async function openNativeProviderOAuth(
+  provider: 'google' | 'spotify',
+  url: string,
+): Promise<{ outcome: 'success' | 'error' | 'closed'; error?: string }> {
+  await waitForLocalServer();
+  const { Browser } = await import('@capacitor/browser');
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let exchanging = false;
+    let browserHandle: { remove: () => Promise<void> } | null = null;
+    let timeoutId = 0;
+
+    const cleanup = () => {
+      window.removeEventListener('cyanide:native-provider-oauth', onDeepLink as EventListener);
+      document.removeEventListener('visibilitychange', onVisible);
+      if (timeoutId) window.clearTimeout(timeoutId);
+      void browserHandle?.remove().catch(() => {});
+    };
+
+    const finish = (res: { outcome: 'success' | 'error' | 'closed'; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+
+    const handlePayload = async (detail: Partial<NativeProviderOAuthPayload> | null) => {
+      if (!detail || detail.provider !== provider || settled || exchanging) return;
+      exchanging = true;
+      // Drain native pending slot too so startup handler won't double-process
+      consumePendingNativeProviderOAuth();
+      await Browser.close().catch(() => {});
+      if (detail.error) {
+        finish({ outcome: 'error', error: detail.error });
+        return;
+      }
+      if (!detail.code) {
+        finish({ outcome: 'closed' });
+        return;
+      }
+      try {
+        await waitForLocalServer();
+        const res = await fetch(`/api/auth/${provider}/exchange`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: detail.code, state: detail.state ?? '' }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (res.ok) {
+          finish({ outcome: 'success' });
+        } else {
+          finish({ outcome: 'error', error: body.error || `${provider} token exchange failed.` });
+        }
+      } catch {
+        finish({ outcome: 'error', error: 'Could not reach the local server to finish sign-in.' });
+      }
+    };
+
+    const checkPendingOrStatus = async (fromClose: boolean) => {
+      if (settled || exchanging) return;
+      const pending = consumePendingNativeProviderOAuth();
+      if (pending && pending.provider === provider) {
+        await handlePayload(pending);
+        return;
+      }
+      if (fromClose) {
+        try {
+          const statusRes = await fetch('/api/auth/status');
+          if (statusRes.ok) {
+            const data = (await statusRes.json()) as Record<string, { connected?: boolean } | undefined>;
+            if (data[provider]?.connected) {
+              finish({ outcome: 'success' });
+              return;
+            }
+          }
+        } catch {
+          // ignore
+        }
+        finish({ outcome: 'closed' });
+      }
+    };
+
+    const onDeepLink = (ev: Event) => {
+      const detail = (ev as CustomEvent<NativeProviderOAuthPayload>).detail;
+      void handlePayload(detail);
+    };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkPendingOrStatus(false);
+      }
+    };
+
+    window.addEventListener('cyanide:native-provider-oauth', onDeepLink as EventListener);
+    document.addEventListener('visibilitychange', onVisible);
+
+    void Browser.addListener('browserFinished', () => {
+      window.setTimeout(() => void checkPendingOrStatus(true), 250);
+    }).then((h) => {
+      browserHandle = h;
+    });
+
+    timeoutId = window.setTimeout(() => finish({ outcome: 'closed' }), 10 * 60 * 1000);
+
+    void Browser.open({ url, presentationStyle: 'popover' }).catch(() => {
+      finish({ outcome: 'error', error: 'Could not open system browser for sign-in.' });
+    });
+  });
+}
+
+export interface AndroidDiscordSdkNativeStatus {
+  jniLoaded: boolean;
+  sdkBundled: boolean;
+  connected: boolean;
+  status: string;
+  error?: string;
+  hasToken: boolean;
+  enabled: boolean;
+}
+
+export function configureAndroidDiscordSdk(applicationId: string, accessToken: string): void {
+  if (!isNativeApp()) return;
+  try {
+    getAndroidBridge()?.setDiscordSdkToken?.(applicationId, accessToken);
+  } catch {
+    // bridge unavailable
+  }
+}
+
+export function clearAndroidDiscordSdk(): void {
+  if (!isNativeApp()) return;
+  try {
+    getAndroidBridge()?.clearDiscordSdkToken?.();
+  } catch {
+    // bridge unavailable
+  }
+}
+
+export function setAndroidDiscordPresenceEnabled(enabled: boolean): void {
+  if (!isNativeApp()) return;
+  try {
+    getAndroidBridge()?.setDiscordPresenceEnabled?.(Boolean(enabled));
+  } catch {
+    // bridge unavailable
+  }
+}
+
+export function setAndroidDiscordDisplayOptions(opts: {
+  statusDisplay: string;
+  activityLayout: string;
+  showAlbum: boolean;
+  showTimestamps: boolean;
+}): void {
+  if (!isNativeApp()) return;
+  try {
+    getAndroidBridge()?.setDiscordDisplayOptions?.(
+      opts.statusDisplay,
+      opts.activityLayout,
+      Boolean(opts.showAlbum),
+      Boolean(opts.showTimestamps),
+    );
+  } catch {
+    // bridge unavailable
+  }
+}
+
+export function getAndroidDiscordSdkStatus(): AndroidDiscordSdkNativeStatus | null {
+  if (!isNativeApp()) return null;
+  try {
+    const raw = getAndroidBridge()?.getDiscordSdkStatus?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AndroidDiscordSdkNativeStatus> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      jniLoaded: Boolean(parsed.jniLoaded),
+      sdkBundled: Boolean(parsed.sdkBundled),
+      connected: Boolean(parsed.connected),
+      status: typeof parsed.status === 'string' ? parsed.status : 'idle',
+      error: typeof parsed.error === 'string' && parsed.error ? parsed.error : undefined,
+      hasToken: Boolean(parsed.hasToken),
+      enabled: Boolean(parsed.enabled),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function openNativeDiscordAuth(url: string): Promise<NativeOAuthResult | null> {
+  if (!isNativeApp()) return null;
+  const { Browser } = await import('@capacitor/browser');
+
+  return new Promise<NativeOAuthResult>((resolve) => {
+    let settled = false;
+    let finishGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+    let browserHandle: { remove: () => Promise<void> } | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('cyanide:native-oauth-result', onResult);
+      if (finishGraceTimer) clearTimeout(finishGraceTimer);
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      void browserHandle?.remove().catch(() => {});
+    };
+
+    const finish = (res: NativeOAuthResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void Browser.close().catch(() => {});
+      resolve(res);
+    };
+
+    const parseDetail = (detail?: {
+      token?: string | null;
+      refreshToken?: string | null;
+      error?: string | null;
+    } | null): NativeOAuthResult | null => {
+      if (detail?.token && !detail?.error) {
+        return { outcome: 'success', token: detail.token, refreshToken: detail.refreshToken ?? null };
+      }
+      if (detail?.error) {
+        return { outcome: 'error', error: detail.error };
+      }
+      return null;
+    };
+
+    const onResult = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        token?: string | null;
+        refreshToken?: string | null;
+        error?: string | null;
+        cancelled?: boolean;
+      }>).detail;
+      const parsed = parseDetail(detail);
+      finish(parsed ?? { outcome: 'closed' });
+    };
+
+    window.addEventListener('cyanide:native-oauth-result', onResult);
+
+    void Browser.addListener('browserFinished', () => {
+      finishGraceTimer = setTimeout(() => {
+        const pending = consumePendingNativeDiscordAuth();
+        finish(pending ?? { outcome: 'closed' });
+      }, 650);
+    }).then((h) => {
+      browserHandle = h;
+    });
+
+    deadlineTimer = setTimeout(() => {
+      finish({ outcome: 'closed' });
+    }, 10 * 60 * 1000);
+
+    void Browser.open({ url, presentationStyle: 'popover' }).catch(() => {
+      finish({ outcome: 'error', error: 'Could not open your browser for Discord sign-in.' });
+    });
+  });
 }
 
 function getAndroidBridge(): CyanideAndroidBridge | undefined {
@@ -179,7 +548,16 @@ function getAndroidBridge(): CyanideAndroidBridge | undefined {
 }
 
 export function setNativeServiceOwnsMediaSession(active: boolean): void {
-  nativeServiceOwnsMediaSession = active;
+  if (active !== nativeServiceOwnsMediaSession) {
+    nativeServiceOwnsMediaSession = active;
+    lastMetaKey = '';
+    lastExternalKey = '';
+    lastExternalSyncAt = 0;
+  }
+}
+
+export function getNativeServiceOwnsMediaSession(): boolean {
+  return nativeServiceOwnsMediaSession;
 }
 
 export async function updateNativeMediaSession(opts: {

@@ -282,7 +282,7 @@ class DiscordIpcManager {
             this.emitStatus({
               connected: false,
               running: false,
-              reason: 'Discord closed — reconnecting with backoff',
+              reason: 'Discord closed, reconnecting with backoff',
             });
             this.scheduleReconnect();
           }
@@ -435,17 +435,38 @@ class DiscordIpcManager {
     const pos = Math.max(0, Math.floor(payload.positionSec || 0));
     const dur = Math.max(0, Math.floor(payload.durationSec || 0));
 
-    const artist = payload.artist || 'Unknown Artist';
+    const statusDisplay =
+      payload.statusDisplay === 'song' || payload.statusDisplay === 'app' ? payload.statusDisplay : 'artist';
+    const activityLayout = payload.activityLayout === 'song_first' ? 'song_first' : 'artist_first';
+    const showAlbum = payload.showAlbum !== false;
+    const showTimestamps = payload.showTimestamps !== false;
+    const showButton = payload.showButton !== false;
+
+    const songText = clampDiscordText(payload.isPlaying ? payload.title : `${payload.title} (paused)`, 'Cyanide');
+    const artistText = clampDiscordText(payload.artist || 'Unknown Artist', 'Unknown Artist');
+    const details = activityLayout === 'artist_first' ? artistText : songText;
+    const state = activityLayout === 'artist_first' ? songText : artistText;
+    const statusDisplayType =
+      statusDisplay === 'app'
+        ? 0
+        : statusDisplay === 'artist'
+          ? activityLayout === 'artist_first'
+            ? 2
+            : 1
+          : activityLayout === 'artist_first'
+            ? 1
+            : 2;
+
     const activity = {
       type: 2, // Listening
-      details: clampDiscordText(payload.isPlaying ? payload.title : `${payload.title} (paused)`, 'Cyanide'),
-      state: clampDiscordText(`by ${artist}`, 'by Unknown Artist'),
+      details,
+      state,
       instance: false,
     };
 
     if (fallbackLevel < 2) {
-      // Show "Listening to <song name>" (details) in Discord member list
-      activity.status_display_type = 2;
+      // status_display_type: 0 = Name ("Cyanide"), 1 = State, 2 = Details
+      activity.status_display_type = statusDisplayType;
 
       // Never truncate an artwork URL > 256 chars; fall back to crisp YouTube thumbnail if available
       let artUrl = null;
@@ -455,20 +476,22 @@ class DiscordIpcManager {
         artUrl = `https://i.ytimg.com/vi/${payload.videoId}/hqdefault.jpg`;
       }
       if (artUrl) {
+        const cleanAlbum = String(payload.album || '').trim();
+        const isGenericAlbum = /^(liked music|liked songs|youtube playlist|youtube music|youtube|cyanide|single|unknown album|unknown)$/i.test(cleanAlbum);
         activity.assets = {
           large_image: artUrl,
-          large_text: clampDiscordText(payload.album || 'Cyanide', 'Cyanide'),
+          ...(showAlbum && cleanAlbum && !isGenericAlbum ? { large_text: clampDiscordText(cleanAlbum, '') } : {}),
         };
       }
     }
 
-    if (fallbackLevel === 0) {
+    if (fallbackLevel === 0 && showButton) {
       activity.buttons = [
         { label: 'Open Cyanide', url: 'https://f00lish.xyz/cyanide/' },
       ];
     }
 
-    if (payload.isPlaying && dur > 0) {
+    if (showTimestamps && payload.isPlaying && dur > 0) {
       const start = nowSec - pos;
       activity.timestamps = {
         start,

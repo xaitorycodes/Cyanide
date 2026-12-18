@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Share2 } from 'lucide-react';
 import type { LyricsLine } from '../types/music';
 import { buildLineWords, findCurrentLineIndex } from '../utils/lrcParser';
+import { romanizeLine } from '../utils/romanizer';
 
 interface AppleLyricsViewProps {
   lines: LyricsLine[];
@@ -65,15 +66,17 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [activelyPlaying, syncOffsetMs]);
 
-  // Precompute word timing spans for every line once per track
+  // Precompute word timing spans & offline romanization for every line once per track
   const preparedLines = useMemo(() => {
     const durationMs = Math.max(1000, durationSec * 1000);
     return lines.map((line, idx) => {
       const nextMs = lines[idx + 1]?.timeMs;
       const words = buildLineWords(line, nextMs, durationMs);
+      const romanized = line.romanized || (line.text ? romanizeLine(line.text) : undefined);
       return {
         line,
         words,
+        romanized,
         endMs:
           line.endMs ??
           (words.length > 0 ? words[words.length - 1].endMs : nextMs ? nextMs - 100 : line.timeMs + 3200),
@@ -123,7 +126,7 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
         </div>
       )}
 
-      {preparedLines.map(({ line, words }, idx) => {
+      {preparedLines.map(({ line, words, romanized }, idx) => {
         const isActive = idx === activeIdx;
         const isPast = activeIdx >= 0 && idx < activeIdx;
         const distance = activeIdx >= 0 ? Math.abs(idx - activeIdx) : Math.min(idx, 3);
@@ -225,13 +228,13 @@ export const AppleLyricsView: React.FC<AppleLyricsViewProps> = ({
                   </p>
                 )}
 
-                {showRomanization && line.romanized && (
+                {showRomanization && romanized && (
                   <p
                     className={`text-base sm:text-lg font-semibold transition-colors duration-300 ${
                       isActive ? 'text-white/85' : 'text-white/45'
                     }`}
                   >
-                    {line.romanized}
+                    {romanized}
                   </p>
                 )}
 

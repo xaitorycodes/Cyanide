@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
+import { isNativeApp } from '../platform/native';
 import { runOAuthPopup } from '../utils/oauthPopup';
 import { SpotifyBlockedNote, isSpotifyUrl } from './SpotifyBlockedNote';
 import { SpotifyLogo, YouTubeLogo } from './BrandIcons';
@@ -52,7 +53,8 @@ export const SetupWizardModal: React.FC = () => {
     setOauthError(null);
     setConnectingProvider(provider);
     try {
-      const res = await fetch(`/api/auth/${provider}/url`, { credentials: 'include' });
+      const urlPath = isNativeApp() ? `/api/auth/${provider}/url?native=1` : `/api/auth/${provider}/url`;
+      const res = await fetch(urlPath, { credentials: 'include' });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         setOauthError(data.error || `Could not start ${provider} sign-in.`);
@@ -71,6 +73,8 @@ export const SetupWizardModal: React.FC = () => {
       const accounts = await refreshConnectedAccounts();
       const connected = result.type === 'success' || Boolean(accounts?.[provider]);
       if (!connected) return; // user closed the window without finishing
+
+      window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider, action: 'connected' } }));
 
       setSyncingProvider(provider);
       const syncRes = await syncPlaylistsFromProvider(provider);

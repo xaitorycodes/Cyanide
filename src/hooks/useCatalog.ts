@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Track } from '../types/music';
 import { livePayloadToTrack } from '../utils/liveTrack';
+import { extractArtworkPalette, fallbackArtworkPalette, getCachedArtworkPalette } from '../utils/artworkPalette';
 
 /* ------------------------------------------------------------------ */
 /* Catalog types (mirror server/ytmCatalog.ts)                         */
@@ -178,75 +179,25 @@ export function hiResArtwork(url: string | undefined, size = 1200): string | und
 /* Artwork colour                                                       */
 /* ------------------------------------------------------------------ */
 
-const colorCache = new Map<string, string>();
-const FALLBACKS = ['#2b6cb0', '#7c3aed', '#be185d', '#0f766e', '#b45309', '#4338ca', '#0e7490'];
-
-function fallbackColor(seed: string): string {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  return FALLBACKS[h % FALLBACKS.length];
-}
-
 /** Average (saturation-weighted) colour of an image; falls back to a seeded palette colour. */
 export function useArtworkColor(url: string | undefined, seed = ''): string {
-  const fb = fallbackColor(seed || url || 'x');
-  const [color, setColor] = useState<string>(() => (url && colorCache.get(url)) || fb);
+  const fb = fallbackArtworkPalette(seed || url || 'x').primary;
+  const [color, setColor] = useState<string>(() => getCachedArtworkPalette(url)?.primary || fb);
 
   useEffect(() => {
     if (!url) {
       setColor(fb);
       return;
     }
-    const cached = colorCache.get(url);
+    const cached = getCachedArtworkPalette(url)?.primary;
     if (cached) {
       setColor(cached);
       return;
     }
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.referrerPolicy = 'no-referrer';
-    img.onload = () => {
-      try {
-        const c = document.createElement('canvas');
-        c.width = 24;
-        c.height = 24;
-        const ctx = c.getContext('2d');
-        if (!ctx) throw new Error('no ctx');
-        ctx.drawImage(img, 0, 0, 24, 24);
-        const px = ctx.getImageData(0, 0, 24, 24).data;
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        let w = 0;
-        for (let i = 0; i < px.length; i += 4) {
-          const max = Math.max(px[i], px[i + 1], px[i + 2]);
-          const min = Math.min(px[i], px[i + 1], px[i + 2]);
-          const weight = 1 + (max - min) / 32 + (max > 40 ? 1 : 0);
-          r += px[i] * weight;
-          g += px[i + 1] * weight;
-          b += px[i + 2] * weight;
-          w += weight;
-        }
-        r /= w;
-        g /= w;
-        b /= w;
-        // keep it rich but dark enough for white text
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const scale = lum > 150 ? 150 / lum : lum < 50 ? Math.min(2.2, 70 / Math.max(lum, 1)) : 1;
-        const hex = `#${[r, g, b]
-          .map((v) => Math.round(Math.min(255, v * scale)).toString(16).padStart(2, '0'))
-          .join('')}`;
-        colorCache.set(url, hex);
-        if (!cancelled) setColor(hex);
-      } catch {
-        if (!cancelled) setColor(fb);
-      }
-    };
-    img.onerror = () => {
-      if (!cancelled) setColor(fb);
-    };
-    img.src = url;
+    void extractArtworkPalette(url, seed).then((palette) => {
+      if (!cancelled) setColor(palette.primary);
+    });
     return () => {
       cancelled = true;
     };

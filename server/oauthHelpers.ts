@@ -286,6 +286,46 @@ export function getProviderSession(
   return entry.providers[provider] ?? null;
 }
 
+export function exportProviderSessions(
+  sessionIdRaw: string | undefined,
+): { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord } {
+  hydrateSessionsFromDisk();
+  const sessionId = effectiveSid(sessionIdRaw);
+  if (!sessionId) return {};
+  const entry = sessions.get(sessionId);
+  if (!entry || entry.expiresAt <= Date.now()) return {};
+  const out: { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord } = {};
+  if (entry.providers.google?.accessToken) {
+    out.google = { ...entry.providers.google };
+  }
+  if (entry.providers.spotify?.accessToken) {
+    out.spotify = { ...entry.providers.spotify };
+  }
+  return out;
+}
+
+export function restoreProviderSession(
+  sessionIdRaw: string | undefined,
+  provider: OAuthProvider,
+  incoming: ProviderTokenRecord,
+): { sid: string; restored: boolean } {
+  hydrateSessionsFromDisk();
+  const sessionId = effectiveSid(sessionIdRaw);
+  const existing = sessionId ? sessions.get(sessionId)?.providers?.[provider] : undefined;
+  const existingHasRefresh = Boolean(existing?.refreshToken);
+  const incomingHasRefresh = Boolean(incoming.refreshToken);
+  if (
+    sessionId &&
+    existing?.accessToken &&
+    (existing.tokenExpiresAt || 0) >= (incoming.tokenExpiresAt || 0) &&
+    Number(existingHasRefresh) >= Number(incomingHasRefresh)
+  ) {
+    return { sid: sessionId, restored: false };
+  }
+  const sid = saveProviderSession(sessionIdRaw, provider, incoming);
+  return { sid, restored: true };
+}
+
 export function deleteProviderSession(
   sessionIdRaw: string | undefined,
   provider: OAuthProvider,

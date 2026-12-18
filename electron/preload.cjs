@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('yumaDesktop', {
   connectDiscord: () => ipcRenderer.invoke('yuma:discord-connect'),
   disconnectDiscord: () => ipcRenderer.invoke('yuma:discord-disconnect'),
   getDiscordDiagnostics: () => ipcRenderer.invoke('yuma:discord-diagnostics'),
+  getDeviceInfo: () => ipcRenderer.invoke('yuma:device-info'),
+  getAudioOutputInfo: () => ipcRenderer.invoke('yuma:audio-output-info'),
+  openBluetoothSettings: () => ipcRenderer.invoke('yuma:open-bluetooth-settings'),
   getSecureAuth: () => ipcRenderer.invoke('yuma:auth-get'),
   setSecureAuth: (json) => ipcRenderer.invoke('yuma:auth-set', String(json || '')),
   clearSecureAuth: () => ipcRenderer.invoke('yuma:auth-clear'),
@@ -47,4 +50,7 @@ contextBridge.exposeInMainWorld('yumaDesktop', {
     ipcRenderer.on('yuma:fft-data', handler);
     return () => ipcRenderer.removeListener('yuma:fft-data', handler);
   },
+  pickMusicFolders: () => ipcRenderer.invoke('yuma:pick-music-folders'),
+  pickMusicFiles: () => ipcRenderer.invoke('yuma:pick-music-files'),
+  pickDownloadDir: () => ipcRenderer.invoke('yuma:pick-download-dir'),
 });

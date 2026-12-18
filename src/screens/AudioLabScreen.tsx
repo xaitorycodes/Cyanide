@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { CROSSMIX_STYLES, evaluateCrossmixCurve } from '../audio/crossmixStyles';
-import { DEFAULT_EQ_PRESETS, SOUND_PROFILES, STANDARD_EQ_FREQUENCIES } from '../data/catalog';
+import { CROSSFADE_DURATION_OPTIONS, DEFAULT_EQ_PRESETS, SOUND_PROFILES, STANDARD_EQ_FREQUENCIES } from '../data/catalog';
 import { DEFAULT_STAGE_SOURCES, useYuma } from '../context/YumaContext';
 import type { StageSource } from '../types/music';
 
@@ -74,6 +74,8 @@ export const AudioLabScreen: React.FC = () => {
     deleteCustomEqPreset,
     applySoundProfile,
     resetAudioLab,
+    audioCapabilities,
+    reportTabCaptureActive,
     currentTrack,
     isPlaying,
     isActuallyPlaying,
@@ -110,6 +112,7 @@ export const AudioLabScreen: React.FC = () => {
     if (audioEngine.isLiveStreamCaptured()) {
       audioEngine.detachCapturedStream();
       setTabDspActive(false);
+      reportTabCaptureActive(false);
       showToast('Tab audio disconnected');
       return;
     }
@@ -131,6 +134,7 @@ export const AudioLabScreen: React.FC = () => {
       const ok = await audioEngine.attachCapturedStream(stream);
       if (ok) {
         setTabDspActive(true);
+        reportTabCaptureActive(true);
         audioEngine.applySettings(audioLabRef.current);
         showToast('Effects now apply to this tab');
       } else {
@@ -170,7 +174,10 @@ export const AudioLabScreen: React.FC = () => {
           }
 
           const lab = audioLabRef.current;
-          const speed = Math.max(0.4, Math.min(2.2, lab.tempo * Math.pow(2, lab.pitchSemitones / 12)));
+          const speed = Math.max(
+            0.4,
+            Math.min(2.2, lab.tempo * (lab.preservePitch === false ? Math.pow(2, lab.pitchSemitones / 12) : 1)),
+          );
           phase += (isActuallyPlaying ? 0.065 : 0.015) * speed;
 
           const barCount = 48;
@@ -410,7 +417,7 @@ export const AudioLabScreen: React.FC = () => {
       </header>
 
       <div
-        className="liquid-glass rounded-3xl p-5 space-y-4 animate-panel-enter"
+        className="liquid-glass rounded-3xl p-5 space-y-4"
         style={{ ['--i' as string]: 1 } as React.CSSProperties}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -418,7 +425,24 @@ export const AudioLabScreen: React.FC = () => {
             <span className="text-sm font-semibold text-white/80">
               {audioLab.bypassed ? 'Effects off' : 'Live'}
             </span>
-            {!isElectronDesktop && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                audioCapabilities.equalizer
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/20'
+                  : 'bg-amber-500/15 text-amber-200 border border-amber-400/20'
+              }`}
+            >
+              {audioCapabilities.engine === 'web_audio_dual_deck'
+                ? 'Dual-Deck Web Audio'
+                : audioCapabilities.engine === 'android_native'
+                  ? 'Android Hardware DSP'
+                  : audioCapabilities.engine === 'electron_iframe_dsp'
+                    ? 'Desktop Audio Capture'
+                    : audioCapabilities.engine === 'youtube_iframe'
+                      ? 'YouTube IFrame (Limited DSP)'
+                      : 'Engine Standby'}
+            </span>
+            {!isElectronDesktop && audioCapabilities.engine === 'youtube_iframe' && (
               <button
                 type="button"
                 onClick={() => void handleToggleBrowserTabDsp()}
@@ -470,10 +494,33 @@ export const AudioLabScreen: React.FC = () => {
       </div>
 
       {labTab === 'eq' && (
-        <div className="liquid-glass rounded-3xl p-6 space-y-6 animate-panel-enter">
+        <div className="liquid-glass rounded-3xl p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+            <div className="flex flex-wrap items-center gap-3">
               <h2 className="section-title text-white">Equalizer</h2>
+              <button
+                type="button"
+                onClick={() => updateAudioLab({ eqEnabled: !audioLab.eqEnabled, bypassed: false })}
+                className={`chip text-xs ${audioLab.eqEnabled && !audioLab.bypassed ? 'chip-active' : ''}`}
+              >
+                {audioLab.eqEnabled && !audioLab.bypassed ? 'Enabled' : 'Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateAudioLab({
+                    eqEnabled: true,
+                    bypassed: false,
+                    activePresetId: 'flat',
+                    bandGainsDb: [0, 0, 0, 0, 0],
+                    preampDb: 0,
+                  })
+                }
+                className="btn-ghost h-8 text-xs flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Flat
+              </button>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -505,6 +552,13 @@ export const AudioLabScreen: React.FC = () => {
               />
             </div>
           </div>
+
+          {!audioCapabilities.equalizer && audioCapabilities.engine !== 'idle' && (
+            <div className="px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/20 text-xs text-amber-200/90">
+              {audioCapabilities.reasons.equalizer ||
+                'EQ cannot process this fallback YouTube embed directly. Switch to a direct stream or capture tab audio to activate.'}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 items-end">
             <div className="surface-card p-4 flex flex-col items-center gap-3">
@@ -605,7 +659,7 @@ export const AudioLabScreen: React.FC = () => {
       )}
 
       {labTab === 'stage' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-panel-enter">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-7 liquid-glass rounded-3xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -741,7 +795,7 @@ export const AudioLabScreen: React.FC = () => {
       )}
 
       {labTab === 'fx' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 animate-panel-enter">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="liquid-glass rounded-3xl p-6 space-y-5">
             <h2 className="section-title text-white">Space</h2>
 
@@ -794,9 +848,18 @@ export const AudioLabScreen: React.FC = () => {
               <p className="text-xs font-mono-tech text-white/45">Speed {audioLab.eightDSpeedHz.toFixed(2)} Hz</p>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-3">
               <div className="flex items-center justify-between text-sm">
-                <span className="text-white/85">Loudness</span>
+                <div>
+                  <span className="text-white/85">Loudness normalization</span>
+                  <p className="text-[11px] text-white/45 mt-0.5">
+                    {audioCapabilities.loudnessMode === 'metadata_lufs'
+                      ? 'Using stream integrated LUFS + peak limiter'
+                      : audioCapabilities.loudnessMode === 'dynamic_fallback'
+                        ? 'Peak limiter & dynamics fallback (no LUFS tag)'
+                        : 'Managed by source player'}
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => updateAudioLab({ loudnessEnabled: !audioLab.loudnessEnabled })}
@@ -805,16 +868,38 @@ export const AudioLabScreen: React.FC = () => {
                   {audioLab.loudnessEnabled ? 'On' : 'Off'}
                 </button>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={6}
-                step={0.2}
-                value={audioLab.loudnessDb}
-                onChange={(e) => updateAudioLab({ loudnessDb: Number(e.target.value), loudnessEnabled: true })}
-                className="yuma-slider w-full"
-              />
-              <p className="text-xs font-mono-tech text-white/45">Boost +{audioLab.loudnessDb.toFixed(1)} dB</p>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs text-white/60">
+                  <span>Target loudness</span>
+                  <span className="font-mono-tech text-white">
+                    {(typeof audioLab.loudnessTargetLufs === 'number' ? audioLab.loudnessTargetLufs : -14).toFixed(1)} LUFS
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-20}
+                  max={-11}
+                  step={0.5}
+                  value={typeof audioLab.loudnessTargetLufs === 'number' ? audioLab.loudnessTargetLufs : -14}
+                  onChange={(e) => updateAudioLab({ loudnessTargetLufs: Number(e.target.value), loudnessEnabled: true })}
+                  className="yuma-slider w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs text-white/60">
+                  <span>Headroom makeup</span>
+                  <span className="font-mono-tech text-white">+{audioLab.loudnessDb.toFixed(1)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={6}
+                  step={0.2}
+                  value={audioLab.loudnessDb}
+                  onChange={(e) => updateAudioLab({ loudnessDb: Number(e.target.value), loudnessEnabled: true })}
+                  className="yuma-slider w-full"
+                />
+              </div>
             </div>
           </div>
 
@@ -829,7 +914,7 @@ export const AudioLabScreen: React.FC = () => {
               <input
                 type="range"
                 min={0.5}
-                max={1.75}
+                max={2.0}
                 step={0.05}
                 value={audioLab.tempo}
                 onChange={(e) => updateAudioLab({ tempo: Number(e.target.value) })}
@@ -837,9 +922,24 @@ export const AudioLabScreen: React.FC = () => {
               />
             </div>
 
+            <div className="flex items-center justify-between text-xs py-1">
+              <span className="text-white/75">
+                Preserve pitch {audioLab.preservePitch !== false ? '(tempo only)' : '(varispeed)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => updateAudioLab({ preservePitch: !(audioLab.preservePitch !== false) })}
+                className={`chip ${audioLab.preservePitch !== false ? 'chip-active' : ''}`}
+              >
+                {audioLab.preservePitch !== false ? 'Preserved' : 'Varispeed'}
+              </button>
+            </div>
+
             <div className="space-y-2">
               <div className="flex justify-between text-sm">
-                <span className="text-white/85">Pitch</span>
+                <span className={audioCapabilities.independentPitch || audioCapabilities.varispeedPitch ? 'text-white/85' : 'text-white/45'}>
+                  Pitch
+                </span>
                 <span className="font-mono-tech text-sky-300">
                   {audioLab.pitchSemitones >= 0 ? `+${audioLab.pitchSemitones}` : audioLab.pitchSemitones} semitones
                 </span>
@@ -849,30 +949,37 @@ export const AudioLabScreen: React.FC = () => {
                 min={-6}
                 max={6}
                 step={1}
+                disabled={!audioCapabilities.independentPitch && !audioCapabilities.varispeedPitch}
                 value={audioLab.pitchSemitones}
                 onChange={(e) => updateAudioLab({ pitchSemitones: Number(e.target.value) })}
-                className="yuma-slider w-full"
+                className="yuma-slider w-full disabled:opacity-35"
               />
+              {!audioCapabilities.independentPitch && !audioCapabilities.varispeedPitch && (
+                <p className="text-[11px] text-white/45">
+                  {audioCapabilities.reasons.pitch ||
+                    'Turn off Preserve pitch to shift pitch with speed on Web/Desktop.'}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => updateAudioLab({ tempo: 0.85, pitchSemitones: -2, reverbEnabled: true, reverbMix: 0.34 })}
+                onClick={() => updateAudioLab({ tempo: 0.85, pitchSemitones: -2, preservePitch: false, reverbEnabled: true, reverbMix: 0.34 })}
                 className={`chip ${audioLab.tempo === 0.85 && audioLab.pitchSemitones === -2 ? 'chip-active' : ''}`}
               >
                 Slowed + reverb
               </button>
               <button
                 type="button"
-                onClick={() => updateAudioLab({ tempo: 1.2, pitchSemitones: 2, reverbEnabled: false })}
+                onClick={() => updateAudioLab({ tempo: 1.2, pitchSemitones: 2, preservePitch: false, reverbEnabled: false })}
                 className={`chip ${audioLab.tempo === 1.2 && audioLab.pitchSemitones === 2 ? 'chip-active' : ''}`}
               >
                 Nightcore
               </button>
               <button
                 type="button"
-                onClick={() => updateAudioLab({ tempo: 1.0, pitchSemitones: 0 })}
+                onClick={() => updateAudioLab({ tempo: 1.0, pitchSemitones: 0, preservePitch: true })}
                 className={`chip ${audioLab.tempo === 1 && audioLab.pitchSemitones === 0 ? 'chip-active' : ''}`}
               >
                 Normal
@@ -883,7 +990,7 @@ export const AudioLabScreen: React.FC = () => {
       )}
 
       {labTab === 'crossmix' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-panel-enter">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 liquid-glass rounded-3xl p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="section-title text-white">{activeCrossmix.label}</h2>
@@ -923,20 +1030,36 @@ export const AudioLabScreen: React.FC = () => {
               <span className="font-mono-tech">{activeCrossmix.defaultBeats} beats</span>
             </div>
 
-            <div className="space-y-1.5 pt-2 border-t border-white/[0.08]">
+            <div className="space-y-2 pt-2 border-t border-white/[0.08]">
               <div className="flex justify-between text-xs">
-                <span className="text-white/70">Crossfade</span>
-                <span className="font-mono-tech text-white">{audioLab.crossfadeDurationSec}s</span>
+                <span className="text-white/70">Crossfade duration</span>
+                <span className="font-mono-tech text-white">
+                  {audioLab.crossfadeDurationSec > 0 ? `${audioLab.crossfadeDurationSec}s` : 'Off (Gapless)'}
+                </span>
               </div>
-              <input
-                type="range"
-                min={1}
-                max={12}
-                step={1}
-                value={audioLab.crossfadeDurationSec}
-                onChange={(e) => updateAudioLab({ crossfadeDurationSec: Number(e.target.value) })}
-                className="yuma-slider w-full"
-              />
+              <div className="flex flex-wrap gap-1.5">
+                {CROSSFADE_DURATION_OPTIONS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() =>
+                      updateAudioLab({
+                        crossfadeDurationSec: sec,
+                        transitionMode: sec > 0 ? 'crossmix' : 'off',
+                      })
+                    }
+                    className={`chip text-xs ${audioLab.crossfadeDurationSec === sec ? 'chip-active' : ''}`}
+                  >
+                    {sec === 0 ? 'Off' : `${sec}s`}
+                  </button>
+                ))}
+              </div>
+              {!audioCapabilities.crossfade && audioCapabilities.engine !== 'idle' && (
+                <p className="text-[11px] text-amber-200/80">
+                  {audioCapabilities.reasons.crossfade ||
+                    'Crossfade requires dual-deck direct stream or Android native playback.'}
+                </p>
+              )}
             </div>
           </div>
 
@@ -967,7 +1090,7 @@ export const AudioLabScreen: React.FC = () => {
       )}
 
       {labTab === 'output' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 animate-panel-enter">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="liquid-glass rounded-3xl p-6 space-y-5">
             <div className="flex items-center gap-2.5">
               <Speaker className="w-5 h-5 text-sky-300" />

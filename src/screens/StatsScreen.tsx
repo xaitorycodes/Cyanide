@@ -1,8 +1,28 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Clock, Disc3, Download, Heart, Play, Sparkles, Trash2 } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
+import { useFollowedArtists } from '../hooks/useFollowedArtists';
+import { useCatalogNav } from '../context/CatalogNavContext';
 import { ArtworkTile } from '../components/ArtworkTile';
 import { formatDuration, formatRelativeTime } from '../utils/format';
+
+const ARTIST_ART_CACHE_KEY = 'cyanide_artist_art_v1';
+
+function readArtistArtCache(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(ARTIST_ART_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.startsWith('http')) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 const idx = (i: number) => ({ ['--i' as string]: i }) as React.CSSProperties;
 
@@ -19,6 +39,10 @@ export const StatsScreen: React.FC = () => {
     showToast,
     activeAccentColor,
   } = useYuma();
+
+  const { followedArtists } = useFollowedArtists();
+  const { openArtist } = useCatalogNav();
+  const [artistArtMap, setArtistArtMap] = useState<Record<string, string>>(() => readArtistArtCache());
 
   const stats = useMemo(() => {
     const trackMap = new Map(tracks.map((t) => [t.id, t]));
@@ -48,10 +72,21 @@ export const StatsScreen: React.FC = () => {
       hourlyBuckets[hr] += 1;
     });
 
-    const topTracks = Array.from(trackCounts.entries())
+    const artistTrackArt = new Map<string, string>();
+    const sortedTrackEntries = Array.from(trackCounts.entries()).sort((a, b) => b[1] - a[1]);
+    for (const [id] of sortedTrackEntries) {
+      const tr = trackMap.get(id);
+      if (tr?.artworkUrl && tr.artist) {
+        const key = tr.artist.trim().toLowerCase();
+        if (!artistTrackArt.has(key)) {
+          artistTrackArt.set(key, tr.artworkUrl);
+        }
+      }
+    }
+
+    const topTracks = sortedTrackEntries
       .map(([id, plays]) => ({ track: trackMap.get(id), plays }))
       .filter((x): x is { track: NonNullable<typeof x.track>; plays: number } => Boolean(x.track))
-      .sort((a, b) => b.plays - a.plays)
       .slice(0, 5);
 
     const topArtists = Array.from(artistCounts.entries())
@@ -72,10 +107,92 @@ export const StatsScreen: React.FC = () => {
       topTracks,
       topArtists,
       topGenres,
+      artistTrackArt,
       hourlyBuckets,
       maxHourCount,
     };
   }, [tracks, history, scrobbles]);
+
+  useEffect(() => {
+    const names = stats.topArtists.map(([artist]) => artist);
+    if (names.length === 0) return;
+
+    const followedByName = new Map<string, string>();
+    for (const fa of followedArtists) {
+      if (fa.artworkUrl) {
+        followedByName.set(fa.name.trim().toLowerCase(), fa.artworkUrl);
+      }
+    }
+
+    const pending: string[] = [];
+    const discoveredFromFollows: Record<string, string> = {};
+    for (const name of names) {
+      const key = name.trim().toLowerCase();
+      if (artistArtMap[key]) continue;
+      const followedArt = followedByName.get(key);
+      if (followedArt) {
+        discoveredFromFollows[key] = followedArt;
+      } else {
+        pending.push(name);
+      }
+    }
+
+    if (Object.keys(discoveredFromFollows).length > 0) {
+      setArtistArtMap((prev) => {
+        const merged = { ...prev, ...discoveredFromFollows };
+        try {
+          window.localStorage.setItem(ARTIST_ART_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore storage quota
+        }
+        return merged;
+      });
+    }
+
+    if (pending.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const fetched: Record<string, string> = {};
+      for (const artistName of pending) {
+        if (cancelled) break;
+        const key = artistName.trim().toLowerCase();
+        try {
+          const res = await fetch(`/api/catalog/search?q=${encodeURIComponent(artistName)}`);
+          if (!res.ok) continue;
+          const data = (await res.json()) as {
+            artists?: Array<{ name?: string; artworkUrl?: string }>;
+            tracks?: Array<{ artist?: string; artworkUrl?: string }>;
+          };
+          const exactArtist =
+            (data.artists || []).find((a) => a.name?.trim().toLowerCase() === key && a.artworkUrl) ||
+            (data.artists || []).find((a) => Boolean(a.artworkUrl));
+          const art =
+            exactArtist?.artworkUrl ||
+            (data.tracks || []).find((t) => t.artist?.trim().toLowerCase() === key && t.artworkUrl)?.artworkUrl;
+          if (art && art.startsWith('http')) {
+            fetched[key] = art;
+          }
+        } catch {
+          // ignore lookup failure; fallback uses track artwork
+        }
+      }
+      if (!cancelled && Object.keys(fetched).length > 0) {
+        setArtistArtMap((prev) => {
+          const merged = { ...prev, ...fetched };
+          try {
+            window.localStorage.setItem(ARTIST_ART_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage quota
+          }
+          return merged;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [stats.topArtists, followedArtists, artistArtMap]);
 
   const maxGenrePlays = Math.max(1, stats.topGenres[0]?.[1] ?? 1);
   const maxArtistPlays = Math.max(1, stats.topArtists[0]?.[1] ?? 1);
@@ -211,27 +328,44 @@ export const StatsScreen: React.FC = () => {
               <p className="text-sm text-white/45 py-6">No artists yet.</p>
             ) : (
               <div className="space-y-3 stagger">
-                {stats.topArtists.map(([artist, count], i) => (
-                  <div key={artist} className="flex items-center gap-3 animate-fade-up" style={idx(i)}>
-                    <div
-                      className="w-10 h-10 rounded-full flex items-center justify-center font-display font-extrabold text-black shrink-0 bg-signature"
+                {stats.topArtists.map(([artist, count], i) => {
+                  const key = artist.trim().toLowerCase();
+                  const artUrl = artistArtMap[key] || stats.artistTrackArt.get(key) || '';
+                  return (
+                    <button
+                      key={artist}
+                      type="button"
+                      onClick={() => openArtist(artist)}
+                      className="w-full flex items-center gap-3 p-1.5 -mx-1.5 rounded-xl hover:bg-white/[0.05] transition text-left animate-fade-up"
+                      style={idx(i)}
                     >
-                      {artist.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="text-white font-semibold truncate">{artist}</span>
-                        <span className="text-xs font-mono-tech text-white/50 shrink-0 ml-2">{count}</span>
-                      </div>
-                      <div className="mt-1.5 h-1 rounded-full bg-white/[0.07] overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{ width: `${(count / maxArtistPlays) * 100}%`, backgroundColor: activeAccentColor }}
+                      {artUrl ? (
+                        <img
+                          src={artUrl}
+                          alt={artist}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-full object-cover ring-1 ring-white/10 shrink-0 bg-white/5"
                         />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full flex items-center justify-center font-display font-extrabold text-black shrink-0 bg-signature">
+                          {artist.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="text-white font-semibold truncate">{artist}</span>
+                          <span className="text-xs font-mono-tech text-white/50 shrink-0 ml-2">{count}</span>
+                        </div>
+                        <div className="mt-1.5 h-1 rounded-full bg-white/[0.07] overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${(count / maxArtistPlays) * 100}%`, backgroundColor: activeAccentColor }}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </section>

@@ -5,18 +5,24 @@ import {
   Copy,
   Download,
   FileAudio,
+  FolderOpen,
   Heart,
   ListMusic,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Trash2,
   Upload,
   Wand2,
+  X,
 } from 'lucide-react';
 import { useYuma } from '../context/YumaContext';
 import { useCatalogNav } from '../context/CatalogNavContext';
+import { formatQualityBadge } from '../audio/audioMetadata';
 import { TrackRow } from '../components/TrackRow';
 import { ArtworkTile } from '../components/ArtworkTile';
+import { isNativeApp } from '../platform/native';
 import { formatBytes, formatRelativeTime } from '../utils/format';
 
 type LibrarySection = 'playlists' | 'liked' | 'downloads' | 'local' | 'history';
@@ -35,6 +41,18 @@ export const LibraryScreen: React.FC = () => {
     blockedArtists,
     history,
     addLocalFiles,
+    localFolders,
+    localScanning,
+    importLocalFolders,
+    importDesktopLocalFiles,
+    rescanLocalFolders,
+    removeLocalFolder,
+    downloadTasks,
+    downloadDir,
+    toggleDownload,
+    cancelDownload,
+    retryDownload,
+    selectDownloadDir,
     createPlaylist,
     duplicatePlaylist,
     deletePlaylist,
@@ -44,6 +62,7 @@ export const LibraryScreen: React.FC = () => {
     setSetupWizardOpen,
     showToast,
     activeAccentColor,
+    integrationsStatus,
   } = useYuma();
   const { openLocalPlaylist } = useCatalogNav();
 
@@ -56,6 +75,8 @@ export const LibraryScreen: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const webDirInputRef = useRef<HTMLInputElement | null>(null);
+  const hasNativeFolderPicker = Boolean(window.yumaDesktop?.pickMusicFolders) || isNativeApp();
 
   const trackMap = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const likedTracks = useMemo(
@@ -168,7 +189,14 @@ export const LibraryScreen: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (window.yumaDesktop?.pickMusicFiles && integrationsStatus.localLibrary) {
+                  void importDesktopLocalFiles();
+                  setSection('local');
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
               className="btn-ghost h-10 px-4 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -177,8 +205,22 @@ export const LibraryScreen: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*,.flac,.mp3,.wav,.ogg,.m4a,.opus,.aac"
+              accept="audio/*,.flac,.alac,.m4a,.wav,.aif,.aiff,.mp3,.aac,.ogg,.opus,.oga,.wma"
               multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void addLocalFiles(e.target.files);
+                  setSection('local');
+                }
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={webDirInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
@@ -220,7 +262,7 @@ export const LibraryScreen: React.FC = () => {
         </div>
 
         {section === 'playlists' && (
-          <div key="playlists" className="space-y-8 animate-panel-enter">
+          <div key="playlists" className="space-y-8">
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-4 stagger">
               <button
                 type="button"
@@ -287,7 +329,7 @@ export const LibraryScreen: React.FC = () => {
             {createOpen && (
               <form
                 onSubmit={handleCreatePlaylist}
-                className="surface-card rounded-3xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3 animate-panel-enter"
+                className="surface-card rounded-3xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3"
               >
                 <input
                   type="text"
@@ -319,7 +361,7 @@ export const LibraryScreen: React.FC = () => {
             )}
 
             {activePlaylist ? (
-              <section key={activePlaylist.id} className="relative surface-card rounded-3xl overflow-hidden animate-panel-enter">
+              <section key={activePlaylist.id} className="relative surface-card rounded-3xl overflow-hidden">
                 <div
                   aria-hidden
                   className="absolute inset-x-0 top-0 h-56 pointer-events-none"
@@ -425,7 +467,7 @@ export const LibraryScreen: React.FC = () => {
         )}
 
         {section === 'liked' && (
-          <section key="liked" className="animate-panel-enter">
+          <section key="liked" className="">
             {sectionHeader(
               'Liked Songs',
               `${likedTracks.length} songs`,
@@ -445,29 +487,221 @@ export const LibraryScreen: React.FC = () => {
         )}
 
         {section === 'downloads' && (
-          <section key="downloads" className="animate-panel-enter">
+          <section key="downloads" className="space-y-5">
             {sectionHeader(
-              'Offline',
-              'Saved for listening without a connection',
+              'Offline & Lossless Downloads',
+              `${downloadedTracks.length} ${downloadedTracks.length === 1 ? 'song' : 'songs'} ready offline${
+                downloadDir ? ` · ${downloadDir}` : ''
+              }`,
               () => downloadedTracks.length > 0 && playQueue(downloadedTracks, 0),
               downloadedTracks.length === 0,
             )}
+
+            {(window.yumaDesktop?.pickDownloadDir || integrationsStatus.serverDownloads) && (
+              <div className="surface-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">Download Storage Folder</p>
+                  <p className="text-[11px] font-mono-tech text-white/50 truncate max-w-md mt-0.5">
+                    {downloadDir || 'Application offline storage'}
+                  </p>
+                </div>
+                {window.yumaDesktop?.pickDownloadDir && (
+                  <button
+                    type="button"
+                    onClick={() => void selectDownloadDir()}
+                    className="btn-ghost h-8 px-3 text-xs flex items-center gap-1.5"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Choose folder
+                  </button>
+                )}
+              </div>
+            )}
+
+            {downloadTasks.some((t) => t.status !== 'completed') && (
+              <div className="surface-card rounded-2xl p-4 space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-white/50">Active &amp; Recent Queue</p>
+                {downloadTasks
+                  .filter((t) => t.status !== 'completed')
+                  .map((task) => (
+                    <div
+                      key={task.trackId}
+                      className="flex flex-wrap items-center justify-between gap-3 py-2 border-t border-white/[0.06] first:border-t-0"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-white truncate">{task.title}</p>
+                        <p className="text-xs text-white/50 truncate">
+                          {task.artist} ·{' '}
+                          <span className={task.isLossless ? 'text-cyan-300' : 'text-white/60'}>
+                            {task.qualityLabel}
+                          </span>
+                        </p>
+                        {task.status === 'downloading' && (
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full bg-signature transition-all"
+                                style={{ width: `${Math.round(task.progress * 100)}%` }}
+                              />
+                            </div>
+                            <span className="text-[11px] font-mono-tech text-white/55">
+                              {formatBytes(task.bytesDownloaded)}
+                            </span>
+                          </div>
+                        )}
+                        {task.error && <p className="text-[11px] text-amber-300/90 mt-1">{task.error}</p>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {task.status === 'downloading' ? (
+                          <button
+                            type="button"
+                            onClick={() => void cancelDownload(task.trackId)}
+                            className="btn-ghost h-8 px-2.5 text-xs flex items-center gap-1"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Cancel
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void retryDownload(task.trackId)}
+                            className="btn-ghost h-8 px-2.5 text-xs flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
             {downloadedTracks.length === 0 ? (
               <p className="py-10 text-center text-sm text-white/45">
-                Nothing saved yet. Use the download button on any song.
+                Nothing downloaded on this device yet. Tap Download on any song to store lossless or offline audio.
               </p>
             ) : (
               <div className="space-y-0.5">
-                {downloadedTracks.map((t, i) => (
-                  <TrackRow key={t.id} track={t} queueContext={downloadedTracks} index={i} />
-                ))}
+                {downloadedTracks.map((t, i) => {
+                  const task = downloadTasks.find((d) => d.trackId === t.id && d.status === 'completed');
+                  const qb = formatQualityBadge(task ? { ...t, ...task } : t);
+                  return (
+                    <TrackRow
+                      key={t.id}
+                      track={t}
+                      queueContext={downloadedTracks}
+                      index={i}
+                      trailingAction={
+                        <div className="flex items-center gap-2 pr-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono-tech font-bold ${
+                              task?.isLossless
+                                ? 'bg-cyan-400/15 text-cyan-300'
+                                : 'bg-white/10 text-white/60'
+                            }`}
+                          >
+                            {qb.badge}
+                          </span>
+                          {task?.totalBytes ? (
+                            <span className="hidden md:inline-block text-[11px] font-mono-tech text-white/40">
+                              {formatBytes(task.totalBytes)}
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => toggleDownload(t.id)}
+                            className="w-7 h-7 rounded-full hover:bg-red-500/20 text-white/45 hover:text-red-300 flex items-center justify-center"
+                            aria-label={`Delete download ${t.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      }
+                    />
+                  );
+                })}
               </div>
             )}
           </section>
         )}
 
         {section === 'local' && (
-          <div key="local" className="space-y-5 animate-panel-enter">
+          <div key="local" className="space-y-5">
+            <div className="surface-card rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-white">Imported Music Folders</h2>
+                  <p className="text-xs text-white/50 mt-0.5">
+                    {hasNativeFolderPicker
+                      ? 'Original FLAC, ALAC, WAV, AIFF, MP3, AAC, OGG, Opus & WMA files stay untouched on disk.'
+                      : 'Select files or a folder via your browser. Browsers cannot persist background folder watchers; use the desktop or Android app for automatic rescanning.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (hasNativeFolderPicker) {
+                        void importLocalFolders();
+                      } else {
+                        webDirInputRef.current?.click();
+                      }
+                    }}
+                    className="btn-primary h-8 px-3.5 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Add folder
+                  </button>
+                  {hasNativeFolderPicker && (
+                    <button
+                      type="button"
+                      disabled={localScanning}
+                      onClick={() => void rescanLocalFolders()}
+                      className="btn-ghost h-8 px-3 text-xs flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${localScanning ? 'animate-spin' : ''}`} />
+                      {localScanning ? 'Scanning…' : 'Rescan'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {localFolders.length > 0 && (
+                <div className="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-2">
+                  {localFolders.map((fld) => (
+                    <div key={fld.id} className="flex items-center justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-white truncate">{fld.name}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              fld.available
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {fld.available ? `${fld.trackCount} tracks` : 'Offline'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono-tech text-white/40 truncate max-w-lg">
+                          {fld.error || fld.path}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void removeLocalFolder(fld.id)}
+                        className="w-7 h-7 rounded-full hover:bg-red-500/20 text-white/45 hover:text-red-300 flex items-center justify-center shrink-0"
+                        aria-label={`Remove folder ${fld.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -481,17 +715,25 @@ export const LibraryScreen: React.FC = () => {
                   void addLocalFiles(e.dataTransfer.files);
                 }
               }}
-              className={`rounded-3xl p-10 text-center border-2 border-dashed transition ${
+              className={`rounded-3xl p-8 text-center border-2 border-dashed transition ${
                 isDragging ? 'border-white/60 bg-white/[0.06] scale-[1.01]' : 'border-white/15 bg-white/[0.02]'
               }`}
             >
-              <FileAudio className="w-10 h-10 mx-auto" style={{ color: activeAccentColor }} />
-              <h2 className="font-display text-xl font-extrabold text-white mt-3">Drop audio files here</h2>
-              <p className="text-xs text-white/50 mt-1">FLAC, WAV, MP3, OPUS and more. Files stay on your computer.</p>
+              <FileAudio className="w-9 h-9 mx-auto" style={{ color: activeAccentColor }} />
+              <h2 className="font-display text-lg font-extrabold text-white mt-2.5">Drop audio files here</h2>
+              <p className="text-xs text-white/50 mt-1">
+                FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Opus &amp; WMA. Embedded artwork and tags are read automatically.
+              </p>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="btn-primary mt-5 h-10 px-5 text-xs font-bold"
+                onClick={() => {
+                  if (window.yumaDesktop?.pickMusicFiles && integrationsStatus.localLibrary) {
+                    void importDesktopLocalFiles();
+                  } else {
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className="btn-primary mt-4 h-9 px-5 text-xs font-bold"
               >
                 Browse files
               </button>
@@ -499,28 +741,44 @@ export const LibraryScreen: React.FC = () => {
 
             {localTracks.length > 0 && (
               <div className="space-y-0.5">
-                {localTracks.map((tr, i) => (
-                  <TrackRow
-                    key={tr.id}
-                    track={tr}
-                    queueContext={localTracks}
-                    index={i}
-                    trailingAction={
-                      tr.fileSizeBytes ? (
-                        <span className="hidden md:inline-block text-[11px] font-mono-tech text-white/40 pr-2">
-                          {formatBytes(tr.fileSizeBytes)}
-                        </span>
-                      ) : null
-                    }
-                  />
-                ))}
+                {localTracks.map((tr, i) => {
+                  const qb = formatQualityBadge(tr);
+                  return (
+                    <TrackRow
+                      key={tr.id}
+                      track={tr}
+                      queueContext={localTracks}
+                      index={i}
+                      trailingAction={
+                        <div className="flex items-center gap-2 pr-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono-tech font-bold ${
+                              qb.tone === 'hires'
+                                ? 'bg-amber-400/15 text-amber-300'
+                                : qb.tone === 'lossless'
+                                  ? 'bg-cyan-400/15 text-cyan-300'
+                                  : 'bg-white/10 text-white/65'
+                            }`}
+                          >
+                            {qb.badge}
+                          </span>
+                          {tr.fileSizeBytes ? (
+                            <span className="hidden md:inline-block text-[11px] font-mono-tech text-white/40">
+                              {formatBytes(tr.fileSizeBytes)}
+                            </span>
+                          ) : null}
+                        </div>
+                      }
+                    />
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
         {section === 'history' && (
-          <section key="history" className="animate-panel-enter">
+          <section key="history" className="">
             {sectionHeader('Recently played', null, null, true)}
             {history.length === 0 ? (
               <p className="py-10 text-center text-sm text-white/45">Nothing played yet.</p>

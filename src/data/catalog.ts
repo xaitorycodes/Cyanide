@@ -2,14 +2,20 @@ import type { EqPreset, Playlist, SoundProfile, Track } from '../types/music';
 
 export const STANDARD_EQ_FREQUENCIES = [60, 230, 910, 3600, 14000] as const;
 
+export const CROSSFADE_DURATION_OPTIONS = [0, 2, 3, 5, 8, 10, 12] as const;
+
 export const DEFAULT_EQ_PRESETS: EqPreset[] = [
   { id: 'flat', name: 'Flat', gainsDb: [0, 0, 0, 0, 0], preampDb: 0 },
+  { id: 'bass_boost', name: 'Bass Boost', gainsDb: [6.0, 3.5, -0.5, 0.5, 1.0], preampDb: -2.0 },
+  { id: 'bass_reducer', name: 'Bass Reducer', gainsDb: [-5.5, -3.0, 0.0, 0.5, 0.5], preampDb: 0.5 },
+  { id: 'treble_boost', name: 'Treble Boost', gainsDb: [0.0, 0.0, 0.5, 3.5, 5.5], preampDb: -1.5 },
+  { id: 'treble_reducer', name: 'Treble Reducer', gainsDb: [0.5, 0.5, 0.0, -3.5, -5.5], preampDb: 0.5 },
+  { id: 'vocal', name: 'Vocal', gainsDb: [-1.5, 0.5, 3.8, 2.8, 1.0], preampDb: -0.8 },
+  { id: 'rock', name: 'Rock', gainsDb: [4.0, 2.0, -1.0, 2.5, 4.0], preampDb: -1.2 },
+  { id: 'electronic', name: 'Electronic', gainsDb: [4.8, 2.2, -1.2, 2.8, 4.5], preampDb: -1.5 },
+  { id: 'classical', name: 'Classical', gainsDb: [1.0, 0.5, 0.0, 1.8, 3.0], preampDb: -0.5 },
+  { id: 'acoustic', name: 'Acoustic', gainsDb: [1.8, 1.2, 1.5, 2.2, 1.5], preampDb: -0.5 },
   { id: 'yuma_studio', name: 'Cyanide Studio', gainsDb: [2.4, 0.8, -0.5, 1.8, 2.6], preampDb: -0.5 },
-  { id: 'deep_bass', name: 'Deep Bass', gainsDb: [6.0, 3.8, -0.8, 0.6, 1.5], preampDb: -2.0 },
-  { id: 'vocal_clarity', name: 'Vocal Focus', gainsDb: [-1.5, 0.4, 3.6, 2.8, 1.2], preampDb: -0.8 },
-  { id: 'electronic', name: 'Electronic', gainsDb: [4.5, 2.0, -1.2, 2.6, 4.2], preampDb: -1.5 },
-  { id: 'acoustic', name: 'Acoustic', gainsDb: [1.5, 1.2, 1.8, 2.2, 1.6], preampDb: -0.5 },
-  { id: 'late_night', name: 'Late Night', gainsDb: [2.8, 1.5, -1.8, -1.2, -2.5], preampDb: -1.0 },
 ];
 
 export const SOUND_PROFILES: SoundProfile[] = [

@@ -1,5 +1,7 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, Tray, nativeImage, safeStorage, screen, shell, session } = require('electron');
-const { spawn } = require('child_process');
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, Tray, nativeImage, safeStorage, screen, shell, session } = require('electron');
+const { execFile, spawn } = require('child_process');
+const net = require('net');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -44,12 +46,36 @@ function loadWindowsEnv() {
   }
 }
 
+function findAvailablePort(preferredPort) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once('error', () => {
+      const ephemeral = net.createServer();
+      ephemeral.unref();
+      ephemeral.once('error', () => resolve(preferredPort));
+      ephemeral.listen(0, '127.0.0.1', () => {
+        const addr = ephemeral.address();
+        const port = typeof addr === 'object' && addr ? addr.port : preferredPort;
+        ephemeral.close(() => resolve(port));
+      });
+    });
+    probe.listen(preferredPort, '127.0.0.1', () => {
+      probe.close(() => resolve(preferredPort));
+    });
+  });
+}
+
 async function waitForServer(url, timeoutMs = 10000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      const res = await fetch(`${url}/api/integrations/status`);
-      if (res.ok) return true;
+      const [statusRes, rootRes] = await Promise.all([
+        fetch(`${url}/api/integrations/status`),
+        fetch(`${url}/`),
+      ]);
+      const rootType = rootRes.headers.get('content-type') || '';
+      if (statusRes.ok && rootRes.ok && rootType.includes('text/html')) return true;
     } catch {
       // retry until ready
     }
@@ -60,23 +86,23 @@ async function waitForServer(url, timeoutMs = 10000) {
 
 async function startEmbeddedBackend() {
   loadWindowsEnv();
+  const bundledServer = path.join(__dirname, '..', 'dist-electron', 'server.mjs');
+  if (!fs.existsSync(bundledServer)) return null;
+
+  const activePort = await findAvailablePort(EMBEDDED_PORT);
+  const localUrl = `http://127.0.0.1:${activePort}`;
   process.env.NODE_ENV = 'production';
-  process.env.PORT = String(EMBEDDED_PORT);
+  process.env.PORT = String(activePort);
   process.env.YUMA_HOST = '127.0.0.1';
   process.env.YUMA_DIST_DIR = path.join(__dirname, '..', 'dist');
   process.env.YUMA_DATA_DIR = app.getPath('userData');
-  if (!process.env.APP_URL) {
-    process.env.APP_URL = `http://127.0.0.1:${EMBEDDED_PORT}`;
+  if (!process.env.APP_URL || process.env.APP_URL === `http://127.0.0.1:${EMBEDDED_PORT}`) {
+    process.env.APP_URL = localUrl;
   }
 
-  const bundledServer = path.join(__dirname, '..', 'dist-electron', 'server.mjs');
-  if (fs.existsSync(bundledServer)) {
-    await import(pathToFileURL(bundledServer).href);
-    const localUrl = `http://127.0.0.1:${EMBEDDED_PORT}`;
-    await waitForServer(localUrl);
-    return localUrl;
-  }
-  return null;
+  await import(pathToFileURL(bundledServer).href);
+  const ready = await waitForServer(localUrl);
+  return ready ? localUrl : null;
 }
 
 async function createWindow() {
@@ -197,9 +223,9 @@ async function createWindow() {
         const s = ${safeJson};
         const video = document.querySelector('video');
         if (!video) return;
-        const pitchFactor = Math.pow(2, (s.pitchSemitones || 0) / 12);
-        const rate = Math.max(0.25, Math.min(2.0, (s.tempo || 1) * pitchFactor));
-        const preserve = (s.pitchSemitones || 0) === 0;
+        const preserve = s.preservePitch !== false;
+        const pitchFactor = preserve ? 1 : Math.pow(2, (s.pitchSemitones || 0) / 12);
+        const rate = Math.max(0.5, Math.min(2.0, (s.tempo || 1) * pitchFactor));
         if ('preservesPitch' in video) video.preservesPitch = preserve;
         if ('webkitPreservesPitch' in video) video.webkitPreservesPitch = preserve;
         video.playbackRate = rate;
@@ -787,6 +813,97 @@ async function downloadAndInstallUpdate() {
     } catch {
       return false;
     }
+  });
+
+  ipcMain.handle('yuma:device-info', () => ({
+    name: (os.hostname() || '').trim() || (IS_MAC ? 'Mac' : 'Windows PC'),
+    type: 'desktop',
+    platform: IS_MAC ? 'macos' : 'windows',
+  }));
+
+  let cachedAudioOutput = { checkedAt: 0, value: null };
+  ipcMain.handle('yuma:audio-output-info', async () => {
+    const now = Date.now();
+    if (now - cachedAudioOutput.checkedAt < 12_000) {
+      return cachedAudioOutput.value;
+    }
+    if (process.platform === 'win32') {
+      const detected = await new Promise((resolve) => {
+        execFile(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            "Get-PnpDevice -Class MEDIA -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'BTHENUM|BTHHFENUM|BTHLE' } | Select-Object -First 1 -ExpandProperty FriendlyName",
+          ],
+          { windowsHide: true, timeout: 3000 },
+          (err, stdout) => {
+            if (err || !stdout) return resolve(null);
+            const cleaned = String(stdout)
+              .trim()
+              .replace(/\s+(Stereo|Hands-Free AG Audio|Hands-Free|Avrcp Transport)$/i, '')
+              .trim();
+            if (!cleaned) return resolve(null);
+            resolve({ name: cleaned, type: 'bluetooth' });
+          },
+        );
+      });
+      cachedAudioOutput = { checkedAt: now, value: detected };
+      return detected;
+    }
+    cachedAudioOutput = { checkedAt: now, value: null };
+    return null;
+  });
+
+  ipcMain.handle('yuma:open-bluetooth-settings', async () => {
+    try {
+      if (process.platform === 'win32') {
+        await shell.openExternal('ms-settings:bluetooth');
+        return true;
+      }
+      if (IS_MAC) {
+        await shell.openExternal('x-apple.systempreferences:com.apple.BluetoothSettings');
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  });
+
+  ipcMain.handle('yuma:pick-music-folders', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Music Folders',
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('yuma:pick-music-files', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Audio Files',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: 'Audio Files',
+          extensions: ['flac', 'alac', 'm4a', 'wav', 'aif', 'aiff', 'mp3', 'aac', 'ogg', 'opus', 'oga', 'wma'],
+        },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('yuma:pick-download-dir', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Offline Downloads Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled || !res.filePaths?.length ? null : res.filePaths[0];
   });
 
   const makeThumbIcon = (kind) => {

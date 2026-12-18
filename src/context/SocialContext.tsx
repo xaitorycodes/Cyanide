@@ -1,7 +1,34 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useYuma } from './YumaContext';
 import { livePayloadToTrack } from '../utils/liveTrack';
-import { isNativeApp, LOCAL_SERVER, openNativeAuth } from '../platform/native';
+import { resolveEffectiveDiscordPresence, shouldPushLocalNowPlaying } from '../utils/discordPresence';
+import {
+  getOrCreateLocalDeviceId,
+  resolveControlledRemoteDevice,
+  resolveLocalDeviceIdentity,
+  shouldAutoAdoptRemoteDevice,
+  type ConnectCommand,
+  type ConnectCommandName,
+  type ConnectDevice,
+  type LocalDeviceIdentity,
+} from '../utils/connectDevices';
+import {
+  shouldPushReconciledCloudState,
+  shouldRestoreLinkedAccount,
+  shouldUploadLinkedAccount,
+  type SyncedLinkedAccountRecord,
+} from '../utils/cloudSync';
+import {
+  clearAndroidDiscordSdk,
+  configureAndroidDiscordSdk,
+  consumePendingNativeDiscordAuth,
+  getAndroidDiscordSdkStatus,
+  isNativeApp,
+  openNativeDiscordAuth,
+  setAndroidDiscordDisplayOptions,
+  setAndroidDiscordPresenceEnabled,
+  waitForLocalServer,
+} from '../platform/native';
 import { useFollowedArtists } from '../hooks/useFollowedArtists';
 import {
   clearSecureAuth,
@@ -64,6 +91,17 @@ export interface FriendActivity extends SocialUser {
   lastSeen: number | null;
 }
 
+export interface AndroidDiscordSdkState {
+  jniLoaded: boolean;
+  sdkBundled: boolean;
+  connected: boolean;
+  status: string;
+  error?: string;
+  needsReauth: boolean;
+  hasPresenceScope: boolean;
+  enabled: boolean;
+}
+
 interface SocialContextValue {
   me: SocialMe | null;
   loading: boolean;
@@ -75,8 +113,18 @@ interface SocialContextValue {
   syncing: boolean;
   lastSyncedAt: number | null;
   friends: FriendActivity[];
+  remoteNowPlaying: SocialNowPlaying | null;
+  localDevice: LocalDeviceIdentity;
+  connectDevices: ConnectDevice[];
+  activeRemoteDevice: ConnectDevice | null;
+  refreshDevices: () => Promise<void>;
+  selectConnectDevice: (targetDeviceId: string) => Promise<void>;
+  deselectRemoteDevice: () => void;
+  sendRemoteCommand: (command: ConnectCommandName, payload?: Record<string, unknown>) => Promise<void>;
+  androidDiscordSdk: AndroidDiscordSdkState | null;
   listenAlongTarget: { username: string; displayName: string; avatarUrl: string | null } | null;
-  signInWithDiscord: () => Promise<void>;
+  signInWithDiscord: (options?: { promptConsent?: boolean }) => Promise<void>;
+  reauthorizeDiscord: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshMe: () => Promise<void>;
   refreshFriends: () => Promise<void>;
@@ -147,9 +195,17 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     currentTrack,
     isPlaying,
     positionSec,
+    volume,
+    shuffle,
+    repeatMode,
     playTrack,
     seekTo,
     togglePlayPause,
+    nextTrack,
+    prevTrack,
+    setVolume,
+    toggleShuffle,
+    cycleRepeat,
     stopPlayback,
     showToast,
     appearance,
@@ -159,8 +215,11 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     scrobbles,
     searchHistory,
     audioLab,
+    discordStatus,
+    externalSeekRequest,
     exportCloudState,
     importCloudState,
+    refreshConnectedAccounts,
   } = useYuma();
   const { followedArtists } = useFollowedArtists();
 
@@ -174,6 +233,16 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [syncing, setSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [friends, setFriends] = useState<FriendActivity[]>([]);
+  const [remoteNowPlaying, setRemoteNowPlaying] = useState<SocialNowPlaying | null>(null);
+  const [localDevice, setLocalDevice] = useState<LocalDeviceIdentity>(() => ({
+    deviceId: getOrCreateLocalDeviceId(),
+    name: typeof window !== 'undefined' && window.yumaDesktop ? 'This PC' : isNativeApp() ? 'This Phone' : 'This Browser',
+    deviceType: typeof window !== 'undefined' && window.yumaDesktop ? 'desktop' : isNativeApp() ? 'mobile' : 'web',
+  }));
+  const [connectDevices, setConnectDevices] = useState<ConnectDevice[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [remoteDeselected, setRemoteDeselected] = useState<boolean>(false);
+  const [androidDiscordSdk, setAndroidDiscordSdk] = useState<AndroidDiscordSdkState | null>(null);
   const [listenAlongTarget, setListenAlongTarget] = useState<{
     username: string;
     displayName: string;
@@ -192,6 +261,35 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   playingRef.current = isPlaying;
   const trackRef = useRef(currentTrack);
   trackRef.current = currentTrack;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const shuffleRef = useRef(shuffle);
+  shuffleRef.current = shuffle;
+  const repeatRef = useRef(repeatMode);
+  repeatRef.current = repeatMode;
+  const localDeviceRef = useRef(localDevice);
+  localDeviceRef.current = localDevice;
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
+  const likedIdsRef = useRef(likedTrackIds);
+  likedIdsRef.current = likedTrackIds;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const exportCloudStateRef = useRef(exportCloudState);
+  exportCloudStateRef.current = exportCloudState;
+  const processedCmdIdsRef = useRef<Set<string>>(new Set());
+  const claimActiveNextRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    void resolveLocalDeviceIdentity().then((id) => setLocalDevice(id)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (isPlaying) {
+      setRemoteDeselected(false);
+      setSelectedDeviceId(localDevice.deviceId);
+    }
+  }, [isPlaying, localDevice.deviceId]);
 
   useEffect(() => {
     if (me) writeProfileCache(me);
@@ -222,6 +320,8 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await clearSecureAuth();
       writeProfileCache(null);
       stopPlayback();
+      clearAndroidDiscordSdk();
+      setAndroidDiscordSdk(null);
       setMe(null);
       setFriends([]);
       setListenAlongTarget(null);
@@ -264,7 +364,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
           const msg =
             body.code === 'DISCORD_REVOKED'
-              ? 'Your Discord authorization was revoked. Sign in again to continue — your library and history are safe.'
+              ? 'Your Discord authorization was revoked. Sign in again to continue. Your library and history are safe.'
               : body.error || 'Your Cyanide session expired. Please sign in with Discord again.';
           await handleSessionInvalidated(msg);
           return false;
@@ -328,7 +428,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
         const msg =
           body.code === 'DISCORD_REVOKED'
-            ? 'Your Discord authorization was revoked. Sign in again to continue — your library and history are safe.'
+            ? 'Your Discord authorization was revoked. Sign in again to continue. Your library and history are safe.'
             : body.error || 'Your Cyanide session expired. Please sign in with Discord again.';
         await handleSessionInvalidated(msg);
       } else if (res.ok) {
@@ -378,6 +478,17 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         refreshTokenRef.current = session.refreshToken ?? null;
       }
 
+      // Check if cold-started from a browser OAuth deep-link callback on Android
+      const pendingNative = consumePendingNativeDiscordAuth();
+      if (pendingNative?.outcome === 'success' && pendingNative.token) {
+        await persistSession({ token: pendingNative.token, refreshToken: pendingNative.refreshToken ?? null });
+        setAuthError(null);
+        setAuthNotice(null);
+        showToast('Signed in with Discord, syncing library');
+      } else if (pendingNative?.outcome === 'error' && pendingNative.error) {
+        setAuthError(pendingNative.error);
+      }
+
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
         const urlToken = params.get('token');
@@ -389,11 +500,11 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           await persistSession({ token: urlToken, refreshToken: urlRefresh });
           setAuthError(null);
           setAuthNotice(null);
-          showToast('Signed in with Discord — syncing library');
+          showToast('Signed in with Discord, syncing library');
         } else if (urlAuthOk) {
           setAuthError(null);
           setAuthNotice(null);
-          showToast('Signed in with Discord — syncing library');
+          showToast('Signed in with Discord, syncing library');
         } else if (urlErr) {
           setAuthError(urlErr);
         }
@@ -435,19 +546,215 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void window.yumaDesktop?.setDiscordEnabled?.(Boolean(me && appearance.discordRpcEnabled !== false))?.catch(() => {});
   }, [me, appearance.discordRpcEnabled]);
 
+  // Android: feed Discord OAuth2 bearer token + Listening Status toggle into DiscordPresenceManager (Social SDK)
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    if (!me) {
+      clearAndroidDiscordSdk();
+      setAndroidDiscordSdk(null);
+      return;
+    }
+
+    const presenceEnabled = Boolean(me.showListening && appearance.discordPresenceEnabled);
+    setAndroidDiscordPresenceEnabled(presenceEnabled);
+
+    if (!presenceEnabled) {
+      const nativeSnap = getAndroidDiscordSdkStatus();
+      setAndroidDiscordSdk({
+        jniLoaded: Boolean(nativeSnap?.jniLoaded),
+        sdkBundled: Boolean(nativeSnap?.sdkBundled),
+        connected: false,
+        status: 'disabled',
+        error: nativeSnap?.error,
+        needsReauth: false,
+        hasPresenceScope: true,
+        enabled: false,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let refreshTimer: number | null = null;
+    const statusTimers: number[] = [];
+
+    const syncNativeSnapshot = (needsReauth: boolean, hasPresenceScope: boolean) => {
+      if (cancelled) return;
+      const snap = getAndroidDiscordSdkStatus();
+      if (!snap) return;
+      setAndroidDiscordSdk({
+        jniLoaded: snap.jniLoaded,
+        sdkBundled: snap.sdkBundled,
+        connected: snap.connected,
+        status: snap.status,
+        error: snap.error,
+        needsReauth,
+        hasPresenceScope,
+        enabled: snap.enabled,
+      });
+    };
+
+    const hydrateToken = async () => {
+      try {
+        const res = await apiFetch('/me/discord-sdk-token');
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          accessToken?: string | null;
+          expiresAt?: number | null;
+          hasPresenceScope?: boolean;
+          needsReauth?: boolean;
+          applicationId?: string;
+        };
+        if (cancelled) return;
+
+        const hasScope = Boolean(data.hasPresenceScope);
+        if (data.accessToken && data.applicationId && hasScope) {
+          configureAndroidDiscordSdk(data.applicationId, data.accessToken);
+          setAndroidDiscordPresenceEnabled(true);
+          syncNativeSnapshot(false, true);
+          statusTimers.push(window.setTimeout(() => syncNativeSnapshot(false, true), 1200));
+          statusTimers.push(window.setTimeout(() => syncNativeSnapshot(false, true), 4500));
+
+          if (typeof data.expiresAt === 'number' && Number.isFinite(data.expiresAt)) {
+            const msUntilRefresh = Math.max(60_000, Math.min(6 * 3600 * 1000, data.expiresAt - Date.now() - 5 * 60 * 1000));
+            refreshTimer = window.setTimeout(() => void hydrateToken(), msUntilRefresh);
+          }
+        } else {
+          clearAndroidDiscordSdk();
+          syncNativeSnapshot(Boolean(data.needsReauth), hasScope);
+        }
+      } catch {
+        syncNativeSnapshot(false, true);
+      }
+    };
+
+    void hydrateToken();
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        syncNativeSnapshot(false, true);
+      }
+    };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      for (const t of statusTimers) window.clearTimeout(t);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [me, appearance.discordPresenceEnabled, apiFetch]);
+
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    setAndroidDiscordDisplayOptions({
+      statusDisplay: appearance.discordStatusDisplay ?? 'artist',
+      activityLayout: appearance.discordActivityLayout ?? 'artist_first',
+      showAlbum: appearance.discordShowAlbum !== false,
+      showTimestamps: appearance.discordShowTimestamps !== false,
+    });
+  }, [
+    me,
+    appearance.discordStatusDisplay,
+    appearance.discordActivityLayout,
+    appearance.discordShowAlbum,
+    appearance.discordShowTimestamps,
+  ]);
+
+  const isAndroidLowData = isNativeApp() && Boolean(appearance.lowDataMode);
+
   useEffect(() => {
     if (!me) {
       setFriends([]);
       return;
     }
     void refreshFriends();
-    const id = window.setInterval(() => void refreshFriends(), 20_000);
+    const id = window.setInterval(() => void refreshFriends(), isAndroidLowData ? 60_000 : 20_000);
     return () => window.clearInterval(id);
-  }, [me, refreshFriends]);
+  }, [me, refreshFriends, isAndroidLowData]);
 
-  // Cloud Sync: pull full library, playlists, liked songs, followed artists, history & settings on login
+  // Cloud Sync: pull full library, playlists, liked songs, followed artists, history, settings & linked accounts on login
   const cloudHydratedForRef = useRef<string | null>(null);
   const lastSyncPullAtRef = useRef<number>(0);
+  const reconcileTimerRef = useRef<number>(0);
+  const hasLocalAuthBackend =
+    typeof window !== 'undefined' &&
+    (Boolean(window.yumaDesktop) || isNativeApp() || window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+
+  const syncLinkedAccounts = useCallback(async (): Promise<void> => {
+    if (!meRef.current || !hasLocalAuthBackend) return;
+    try {
+      if (isNativeApp()) await waitForLocalServer();
+      const [cloudRes, localRes] = await Promise.all([
+        apiFetch('/me/linked-accounts'),
+        fetch('/api/auth/export-linked', { credentials: 'include' }),
+      ]);
+      if (!cloudRes.ok || !localRes.ok) return;
+      const cloudData = (await cloudRes.json()) as {
+        google?: SyncedLinkedAccountRecord | null;
+        spotify?: SyncedLinkedAccountRecord | null;
+      };
+      const localData = (await localRes.json()) as {
+        google?: SyncedLinkedAccountRecord | null;
+        spotify?: SyncedLinkedAccountRecord | null;
+      };
+
+      const toRestore: Record<string, SyncedLinkedAccountRecord> = {};
+      for (const provider of ['google', 'spotify'] as const) {
+        const l = localData?.[provider];
+        const c = cloudData?.[provider];
+        if (shouldRestoreLinkedAccount(l, c) && c) {
+          toRestore[provider] = c;
+        }
+      }
+      if (Object.keys(toRestore).length > 0) {
+        const r = await fetch('/api/auth/restore-linked', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(toRestore),
+        });
+        if (r.ok) {
+          await refreshConnectedAccounts();
+        }
+      }
+
+      for (const provider of ['google', 'spotify'] as const) {
+        const l = localData?.[provider];
+        const c = cloudData?.[provider];
+        if (shouldUploadLinkedAccount(l, c) && l) {
+          await apiFetch(`/me/linked-accounts/${provider}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(l),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore transient linked account sync failure
+    }
+  }, [apiFetch, hasLocalAuthBackend, refreshConnectedAccounts]);
+
+  const pushCloudSnapshotNow = useCallback(async (): Promise<boolean> => {
+    if (!meRef.current) return false;
+    try {
+      const payload = exportCloudStateRef.current();
+      const pushRes = await apiFetch('/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (pushRes.ok) {
+        const now = Date.now();
+        lastSyncPullAtRef.current = now;
+        setLastSyncedAt(now);
+        return true;
+      }
+    } catch {
+      // ignore transient network failure
+    }
+    return false;
+  }, [apiFetch]);
 
   const syncNow = useCallback(async (): Promise<boolean> => {
     if (!meRef.current) return false;
@@ -460,55 +767,73 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           importCloudState(data.state);
         }
       }
-      const payload = exportCloudState();
-      const pushRes = await apiFetch('/sync', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (pushRes.ok) {
-        const now = Date.now();
-        lastSyncPullAtRef.current = now;
-        setLastSyncedAt(now);
-        return true;
-      }
-      return false;
+      await syncLinkedAccounts();
+      return await pushCloudSnapshotNow();
     } catch {
       return false;
     } finally {
       setSyncing(false);
     }
-  }, [apiFetch, exportCloudState, importCloudState]);
+  }, [apiFetch, importCloudState, pushCloudSnapshotNow, syncLinkedAccounts]);
 
   useEffect(() => {
-    if (!me) {
+    const userId = me?.id ?? null;
+    if (!userId) {
       cloudHydratedForRef.current = null;
       return;
     }
-    if (cloudHydratedForRef.current === me.id) return;
+    if (cloudHydratedForRef.current === userId) return;
     let cancelled = false;
-    void apiFetch('/sync')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { state?: Record<string, unknown> | null } | null) => {
+
+    const runHydration = async () => {
+      const backoffs = [0, 1000, 2500];
+      for (let attempt = 0; attempt < backoffs.length; attempt++) {
         if (cancelled) return;
-        cloudHydratedForRef.current = me.id;
-        lastSyncPullAtRef.current = Date.now();
-        if (data?.state) {
-          importCloudState(data.state);
+        if (backoffs[attempt] > 0) {
+          await new Promise((r) => window.setTimeout(r, backoffs[attempt]));
+          if (cancelled) return;
         }
-        setLastSyncedAt(Date.now());
-      })
-      .catch(() => {
-        cloudHydratedForRef.current = me.id;
-      });
+        try {
+          const r = await apiFetch('/sync');
+          if (!r.ok) continue;
+          const data = (await r.json()) as { state?: Record<string, unknown> | null };
+          if (cancelled) return;
+          cloudHydratedForRef.current = userId;
+          lastSyncPullAtRef.current = Date.now();
+          if (data?.state) {
+            importCloudState(data.state);
+          }
+          setLastSyncedAt(Date.now());
+          void syncLinkedAccounts();
+          if (
+            shouldPushReconciledCloudState(data?.state ?? null, {
+              playlists: playlistsRef.current,
+              likedTrackIds: likedIdsRef.current,
+              history: historyRef.current,
+            })
+          ) {
+            window.clearTimeout(reconcileTimerRef.current);
+            reconcileTimerRef.current = window.setTimeout(() => {
+              if (!cancelled) void pushCloudSnapshotNow();
+            }, 1500);
+          }
+          return;
+        } catch {
+          // Retry on transient error; never mark hydrated unless GET /sync succeeded
+        }
+      }
+    };
+
+    void runHydration();
     return () => {
       cancelled = true;
+      window.clearTimeout(reconcileTimerRef.current);
     };
-  }, [me, apiFetch, importCloudState]);
+  }, [me?.id, apiFetch, importCloudState, syncLinkedAccounts, pushCloudSnapshotNow]);
 
   // Periodically pull remote changes when returning focus from another device
   useEffect(() => {
-    if (!me) return;
+    if (!me?.id) return;
     const pullIfStale = () => {
       if (document.visibilityState === 'hidden') return;
       if (Date.now() - lastSyncPullAtRef.current < 60_000) return;
@@ -520,6 +845,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             importCloudState(data.state, { preserveLocalPrefs: true });
             setLastSyncedAt(Date.now());
           }
+          void syncLinkedAccounts();
         })
         .catch(() => {});
     };
@@ -529,7 +855,50 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       document.removeEventListener('visibilitychange', pullIfStale);
       window.removeEventListener('focus', pullIfStale);
     };
-  }, [me, apiFetch, importCloudState]);
+  }, [me?.id, apiFetch, importCloudState, syncLinkedAccounts]);
+
+  // Mirror local Google/Spotify sign-ins & disconnects to encrypted cloud sync immediately
+  useEffect(() => {
+    if (!me?.id) return;
+    const onLinkedChange = async (ev: Event) => {
+      const detail = (ev as CustomEvent<{ provider?: 'google' | 'spotify'; action?: 'connected' | 'disconnected' }>).detail;
+      if (!detail?.provider) return;
+      if (detail.action === 'disconnected') {
+        await apiFetch(`/me/linked-accounts/${detail.provider}`, { method: 'DELETE' }).catch(() => {});
+        return;
+      }
+      if (!hasLocalAuthBackend) return;
+      try {
+        if (isNativeApp()) await waitForLocalServer();
+        const localRes = await fetch('/api/auth/export-linked', { credentials: 'include' });
+        if (!localRes.ok) return;
+        const data = (await localRes.json()) as Record<string, SyncedLinkedAccountRecord | undefined>;
+        const rec = data[detail.provider];
+        if (rec?.accessToken) {
+          await apiFetch(`/me/linked-accounts/${detail.provider}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rec),
+          });
+        }
+      } catch {
+        // ignore transient error
+      }
+    };
+    const onLibraryUpdated = () => {
+      if (cloudHydratedForRef.current !== me.id) return;
+      window.clearTimeout(reconcileTimerRef.current);
+      reconcileTimerRef.current = window.setTimeout(() => {
+        void pushCloudSnapshotNow();
+      }, 600);
+    };
+    window.addEventListener('cyanide:linked-account-changed', onLinkedChange as EventListener);
+    window.addEventListener('cyanide:library-updated', onLibraryUpdated);
+    return () => {
+      window.removeEventListener('cyanide:linked-account-changed', onLinkedChange as EventListener);
+      window.removeEventListener('cyanide:library-updated', onLibraryUpdated);
+    };
+  }, [me?.id, apiFetch, hasLocalAuthBackend, pushCloudSnapshotNow]);
 
   // Cloud Sync: push updates automatically while signed in with Discord (debounced)
   useEffect(() => {
@@ -549,12 +918,40 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.clearTimeout(timer);
   }, [me, likedTrackIds, playlists, history, scrobbles, followedArtists, searchHistory, appearance, audioLab, exportCloudState, apiFetch]);
 
-  // Broadcast current track to followers & listen-along listeners (can be disabled in Settings)
+  const wasLocalPlayingRef = useRef<boolean>(false);
+  const hasLocalPlayedThisSessionRef = useRef<boolean>(false);
+  const prevListeningAllowedRef = useRef<boolean>(false);
+  const lastSentRpcRef = useRef<{
+    key: string;
+    sentAt: number;
+    positionSec: number;
+    connected: boolean;
+    seekSeq: number;
+  } | null>(null);
+
+  // Broadcast current track to followers, listen-along listeners, and cross-device Discord RPC
+  // (Idle/cold-opened devices never overwrite or delete another device's active playback)
   useEffect(() => {
-    if (!me || !me.showListening || !appearance.discordPresenceEnabled) {
-      if (me) void apiFetch('/me/now-playing', { method: 'DELETE' }).catch(() => {});
+    const listeningAllowed = Boolean(me && me.showListening && appearance.discordPresenceEnabled);
+    const prevAllowed = prevListeningAllowedRef.current;
+    prevListeningAllowedRef.current = listeningAllowed;
+
+    const action = shouldPushLocalNowPlaying({
+      signedIn: Boolean(me),
+      listeningAllowed,
+      prevListeningAllowed: prevAllowed,
+      localIsPlaying: isPlaying,
+      wasLocalPlaying: wasLocalPlayingRef.current,
+      hasVideoId: Boolean(currentTrack?.youtubeVideoId),
+    });
+
+    if (action === 'delete') {
+      wasLocalPlayingRef.current = false;
+      void apiFetch('/me/now-playing', { method: 'DELETE' }).catch(() => {});
       return;
     }
+    if (action === 'noop') return;
+
     const sendNowPlaying = () => {
       const t = trackRef.current;
       if (!t?.youtubeVideoId) {
@@ -578,10 +975,564 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
 
     sendNowPlaying();
-    if (!isPlaying) return;
-    const id = window.setInterval(sendNowPlaying, 20_000);
+    if (!isPlaying) {
+      wasLocalPlayingRef.current = false;
+      return;
+    }
+    wasLocalPlayingRef.current = true;
+    hasLocalPlayedThisSessionRef.current = true;
+    const id = window.setInterval(sendNowPlaying, 15_000);
     return () => window.clearInterval(id);
-  }, [me, appearance.discordPresenceEnabled, currentTrack?.id, currentTrack?.youtubeVideoId, isPlaying, apiFetch]);
+  }, [me, appearance.discordPresenceEnabled, currentTrack?.id, currentTrack?.youtubeVideoId, isPlaying, externalSeekRequest?.seq, apiFetch]);
+
+  // Desktop-only: poll the user's cloud now-playing state when idle/paused locally so Android playback relays to Discord Desktop RPC
+  useEffect(() => {
+    const bridge = window.yumaDesktop;
+    if (
+      !bridge?.updateDiscordPresence ||
+      !me ||
+      !me.showListening ||
+      appearance.discordRpcEnabled === false ||
+      !appearance.discordPresenceEnabled ||
+      isPlaying
+    ) {
+      setRemoteNowPlaying(null);
+      return;
+    }
+
+    let cancelled = false;
+    const pollOwnNowPlaying = async () => {
+      try {
+        const res = await apiFetch(`/users/${encodeURIComponent(me.username)}/now-playing?t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { nowPlaying?: SocialNowPlaying | null };
+        if (cancelled) return;
+        const np = data.nowPlaying;
+        setRemoteNowPlaying(np && np.isPlaying && np.title ? np : null);
+      } catch {
+        // transient network failure: keep last known remote status until next poll
+      }
+    };
+
+    void pollOwnNowPlaying();
+    const id = window.setInterval(() => void pollOwnNowPlaying(), 5_000);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        void pollOwnNowPlaying();
+      }
+    };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [me, appearance.discordRpcEnabled, appearance.discordPresenceEnabled, isPlaying, apiFetch]);
+
+  const activeRemoteDevice = useMemo(
+    () =>
+      resolveControlledRemoteDevice({
+        localDeviceId: localDevice.deviceId,
+        localIsPlaying: isPlaying,
+        selectedDeviceId,
+        remoteDeselected,
+        devices: connectDevices,
+      }),
+    [localDevice.deviceId, isPlaying, selectedDeviceId, remoteDeselected, connectDevices],
+  );
+
+  // Sync activeRemoteDevice with Discord Rich Presence when local PC isn't playing
+  // Skip mobile devices because Android publishes its own native Discord Social SDK presence directly
+  const effectiveRemoteForRpc = useMemo<SocialNowPlaying | null>(() => {
+    if (activeRemoteDevice && activeRemoteDevice.isPlaying && activeRemoteDevice.videoId && activeRemoteDevice.title) {
+      if (activeRemoteDevice.deviceType === 'mobile') {
+        return null;
+      }
+      return {
+        videoId: activeRemoteDevice.videoId,
+        title: activeRemoteDevice.title,
+        artist: activeRemoteDevice.artist || '',
+        album: activeRemoteDevice.album || '',
+        artworkUrl: activeRemoteDevice.artworkUrl,
+        durationSec: activeRemoteDevice.durationSec,
+        positionSec: activeRemoteDevice.positionSec,
+        isPlaying: true,
+        updatedAt: activeRemoteDevice.lastSeen || Date.now(),
+      };
+    }
+    const mobilePlaying = connectDevices.some((d) => d.deviceType === 'mobile' && d.isPlaying);
+    if (mobilePlaying) return null;
+    return remoteNowPlaying;
+  }, [activeRemoteDevice, connectDevices, remoteNowPlaying]);
+
+  const prevPlayingRemoteIdsRef = useRef<Set<string>>(new Set());
+  const prevLocalPlayingForClaimRef = useRef<boolean>(false);
+
+  const executeRemoteCommand = useCallback(
+    (cmd: ConnectCommand) => {
+      if (!cmd?.id || processedCmdIdsRef.current.has(cmd.id)) return;
+      processedCmdIdsRef.current.add(cmd.id);
+      if (processedCmdIdsRef.current.size > 200) {
+        processedCmdIdsRef.current.clear();
+        processedCmdIdsRef.current.add(cmd.id);
+      }
+
+      const payload = cmd.payload || {};
+      switch (cmd.command) {
+        case 'play':
+          if (!playingRef.current) togglePlayPause();
+          break;
+        case 'pause':
+          if (playingRef.current) togglePlayPause();
+          if (payload.reason === 'playback_claimed_elsewhere') {
+            const nextOwnerId =
+              typeof payload.activeDeviceId === 'string' && payload.activeDeviceId
+                ? payload.activeDeviceId
+                : cmd.senderDeviceId && cmd.senderDeviceId !== localDeviceRef.current.deviceId
+                  ? cmd.senderDeviceId
+                  : null;
+            setRemoteDeselected(false);
+            setSelectedDeviceId(nextOwnerId);
+            const activeName =
+              typeof payload.activeDeviceName === 'string' && payload.activeDeviceName.trim()
+                ? payload.activeDeviceName.trim()
+                : 'another device';
+            showToast(`Playback moved to ${activeName}`);
+          }
+          break;
+        case 'toggle':
+          togglePlayPause();
+          break;
+        case 'next':
+          nextTrack();
+          break;
+        case 'prev':
+          prevTrack();
+          break;
+        case 'seek':
+          if (typeof payload.positionSec === 'number' && Number.isFinite(payload.positionSec)) {
+            seekTo(Math.max(0, payload.positionSec));
+          }
+          break;
+        case 'volume':
+          if (typeof payload.volume === 'number' && Number.isFinite(payload.volume)) {
+            setVolume(Math.max(0, Math.min(1, payload.volume)));
+          }
+          break;
+        case 'shuffle':
+          if (typeof payload.shuffle !== 'boolean' || payload.shuffle !== shuffleRef.current) {
+            toggleShuffle();
+          }
+          break;
+        case 'repeat':
+          cycleRepeat();
+          break;
+        case 'play_track': {
+          const videoId = typeof payload.videoId === 'string' ? payload.videoId : '';
+          if (!videoId) break;
+          const nextTrackObj = livePayloadToTrack({
+            id: typeof payload.trackId === 'string' && payload.trackId ? payload.trackId : `ytm-${videoId}`,
+            youtubeVideoId: videoId,
+            title: typeof payload.title === 'string' ? payload.title : 'Track',
+            artist: typeof payload.artist === 'string' ? payload.artist : '',
+            album: typeof payload.album === 'string' ? payload.album : 'Cyanide',
+            durationSec: typeof payload.durationSec === 'number' ? payload.durationSec : 210,
+            artworkUrl: typeof payload.artworkUrl === 'string' ? payload.artworkUrl : undefined,
+            source: 'yt_music',
+          });
+          claimActiveNextRef.current = true;
+          playTrack(nextTrackObj, [nextTrackObj]);
+          const pos = typeof payload.positionSec === 'number' ? payload.positionSec : 0;
+          if (pos > 1.5) {
+            window.setTimeout(() => seekTo(pos), 800);
+          }
+          break;
+        }
+      }
+    },
+    [cycleRepeat, nextTrack, playTrack, prevTrack, seekTo, setVolume, showToast, togglePlayPause, toggleShuffle],
+  );
+
+  const sendDeviceHeartbeat = useCallback(async () => {
+    if (!meRef.current) return;
+    const dev = localDeviceRef.current;
+    const t = trackRef.current;
+    const claimActive = claimActiveNextRef.current;
+    claimActiveNextRef.current = false;
+    try {
+      const res = await apiFetch('/me/devices/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: dev.deviceId,
+          name: dev.name,
+          deviceType: dev.deviceType,
+          isPlaying: playingRef.current,
+          claimActive,
+          volume: volumeRef.current,
+          videoId: t?.youtubeVideoId ?? null,
+          trackId: t?.id ?? null,
+          title: t?.title ?? null,
+          artist: t?.artist ?? null,
+          album: t?.album ?? null,
+          artworkUrl: t?.artworkUrl ?? null,
+          durationSec: t?.durationSec ?? 0,
+          positionSec: posRef.current,
+          shuffle: shuffleRef.current,
+          repeatMode: repeatRef.current,
+          audioOutputName: dev.audioOutputName ?? null,
+          audioOutputType: dev.audioOutputType ?? null,
+        }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { devices?: ConnectDevice[]; commands?: ConnectCommand[] };
+      if (Array.isArray(data.devices)) {
+        setConnectDevices(data.devices);
+        const { autoAdoptDeviceId, nextPlayingRemoteIds } = shouldAutoAdoptRemoteDevice({
+          localDeviceId: dev.deviceId,
+          localIsPlaying: playingRef.current,
+          prevPlayingRemoteIds: prevPlayingRemoteIdsRef.current,
+          devices: data.devices,
+        });
+        prevPlayingRemoteIdsRef.current = nextPlayingRemoteIds;
+        if (autoAdoptDeviceId) {
+          setRemoteDeselected(false);
+          setSelectedDeviceId(null);
+        }
+      }
+      if (Array.isArray(data.commands)) {
+        for (const cmd of data.commands) {
+          executeRemoteCommand(cmd);
+        }
+      }
+    } catch {
+      // ignore transient offline heartbeat failures
+    }
+  }, [apiFetch, executeRemoteCommand]);
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      const latest = await resolveLocalDeviceIdentity();
+      localDeviceRef.current = latest;
+      setLocalDevice(latest);
+    } catch {
+      // keep previous device identity
+    }
+    if (!meRef.current) {
+      setConnectDevices([]);
+      return;
+    }
+    await sendDeviceHeartbeat();
+  }, [sendDeviceHeartbeat]);
+
+  // Fast Cyanide Connect device heartbeat & command inbox polling
+  useEffect(() => {
+    if (!me) {
+      setConnectDevices([]);
+      setSelectedDeviceId(null);
+      setRemoteDeselected(false);
+      return;
+    }
+    void sendDeviceHeartbeat();
+    const id = window.setInterval(
+      () => void sendDeviceHeartbeat(),
+      isAndroidLowData
+        ? typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          ? 10_000
+          : 6_000
+        : typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          ? 5_000
+          : 2_500,
+    );
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        void resolveLocalDeviceIdentity()
+          .then((latest) => {
+            localDeviceRef.current = latest;
+            setLocalDevice(latest);
+          })
+          .catch(() => {})
+          .finally(() => void sendDeviceHeartbeat());
+      }
+    };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [me, sendDeviceHeartbeat, isAndroidLowData]);
+
+  // Claim exclusive single-device playback whenever local playback transitions from paused/idle to playing
+  useEffect(() => {
+    const wasPlaying = prevLocalPlayingForClaimRef.current;
+    prevLocalPlayingForClaimRef.current = isPlaying;
+    if (isPlaying && !wasPlaying) {
+      claimActiveNextRef.current = true;
+      setRemoteDeselected(false);
+      setSelectedDeviceId(null);
+    }
+  }, [isPlaying]);
+
+  // Push an immediate device state update whenever local playback metadata/controls change
+  useEffect(() => {
+    if (!me) return;
+    const t = window.setTimeout(() => void sendDeviceHeartbeat(), 160);
+    return () => window.clearTimeout(t);
+  }, [
+    me,
+    localDevice.deviceId,
+    localDevice.name,
+    isPlaying,
+    currentTrack?.id,
+    currentTrack?.youtubeVideoId,
+    shuffle,
+    repeatMode,
+    Math.round(volume * 20),
+    externalSeekRequest?.seq,
+    sendDeviceHeartbeat,
+  ]);
+
+  const deselectRemoteDevice = useCallback(() => {
+    setRemoteDeselected(true);
+    setSelectedDeviceId(null);
+    showToast('Returned media controls to this device');
+  }, [showToast]);
+
+  const selectConnectDevice = useCallback(
+    async (targetDeviceId: string) => {
+      const localId = localDeviceRef.current.deviceId;
+      if (!targetDeviceId) return;
+
+      if (targetDeviceId === localId) {
+        setRemoteDeselected(false);
+        setSelectedDeviceId(localId);
+        const source =
+          connectDevices.find((d) => d.deviceId !== localId && (d.isPlaying || d.isActive) && d.videoId) ?? null;
+        if (source && source.videoId && (!playingRef.current || trackRef.current?.youtubeVideoId !== source.videoId)) {
+          claimActiveNextRef.current = true;
+          const transferredTrack = livePayloadToTrack({
+            id: source.trackId || `ytm-${source.videoId}`,
+            youtubeVideoId: source.videoId,
+            title: source.title || 'Track',
+            artist: source.artist || '',
+            album: source.album || 'Cyanide',
+            durationSec: source.durationSec || 210,
+            artworkUrl: source.artworkUrl ?? undefined,
+            source: 'yt_music',
+          });
+          playTrack(transferredTrack, [transferredTrack]);
+          if (source.positionSec > 1.5) {
+            window.setTimeout(() => seekTo(source.positionSec), 800);
+          }
+          void apiFetch('/me/devices/transfer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fromDeviceId: source.deviceId,
+              toDeviceId: localId,
+            }),
+          })
+            .then(() => sendDeviceHeartbeat())
+            .catch(() => {});
+          showToast(`Playing on ${localDeviceRef.current.name}`);
+        } else {
+          showToast(`Controlling ${localDeviceRef.current.name}`);
+        }
+        return;
+      }
+
+      const target = connectDevices.find((d) => d.deviceId === targetDeviceId);
+      setRemoteDeselected(false);
+      setSelectedDeviceId(targetDeviceId);
+
+      // If this device is actively playing with a transferable stream, hand playback over to target
+      const cur = trackRef.current;
+      if (playingRef.current && cur?.youtubeVideoId) {
+        togglePlayPause();
+        try {
+          await apiFetch('/me/devices/transfer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fromDeviceId: localId,
+              toDeviceId: targetDeviceId,
+              track: {
+                videoId: cur.youtubeVideoId,
+                trackId: cur.id,
+                title: cur.title,
+                artist: cur.artist,
+                album: cur.album,
+                artworkUrl: cur.artworkUrl ?? null,
+                durationSec: cur.durationSec,
+              },
+              positionSec: posRef.current,
+              isPlaying: true,
+            }),
+          });
+          await sendDeviceHeartbeat();
+          showToast(`Transferred playback to ${target?.name || 'device'}`);
+        } catch {
+          showToast('Could not transfer playback');
+        }
+        return;
+      }
+
+      if (target) {
+        showToast(`Controlling ${target.name}`);
+      }
+    },
+    [apiFetch, connectDevices, playTrack, seekTo, sendDeviceHeartbeat, showToast, togglePlayPause],
+  );
+
+  const sendRemoteCommand = useCallback(
+    async (command: ConnectCommandName, payload?: Record<string, unknown>) => {
+      const target = resolveControlledRemoteDevice({
+        localDeviceId: localDeviceRef.current.deviceId,
+        localIsPlaying: playingRef.current,
+        selectedDeviceId,
+        remoteDeselected,
+        devices: connectDevices,
+      });
+      if (!target) return;
+
+      // Optimistic UI state update for 0ms control responsiveness
+      setConnectDevices((prev) =>
+        prev.map((d) => {
+          if (d.deviceId !== target.deviceId) return d;
+          if (command === 'play') return { ...d, isPlaying: true, lastSeen: Date.now() };
+          if (command === 'pause') return { ...d, isPlaying: false, lastSeen: Date.now() };
+          if (command === 'toggle') return { ...d, isPlaying: !d.isPlaying, lastSeen: Date.now() };
+          if (command === 'seek' && typeof payload?.positionSec === 'number') {
+            return { ...d, positionSec: Math.max(0, payload.positionSec), lastSeen: Date.now() };
+          }
+          if (command === 'volume' && typeof payload?.volume === 'number') {
+            return { ...d, volume: Math.max(0, Math.min(1, payload.volume)) };
+          }
+          if (command === 'shuffle') return { ...d, shuffle: Boolean(payload?.shuffle ?? !d.shuffle) };
+          if (command === 'repeat') {
+            const nextRep = d.repeatMode === 'off' ? 'all' : d.repeatMode === 'all' ? 'one' : 'off';
+            return { ...d, repeatMode: nextRep };
+          }
+          return d;
+        }),
+      );
+
+      try {
+        await apiFetch('/me/devices/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetDeviceId: target.deviceId,
+            senderDeviceId: localDeviceRef.current.deviceId,
+            command,
+            payload: payload ?? null,
+          }),
+        });
+      } catch {
+        // heartbeat will resynchronize state
+      }
+    },
+    [apiFetch, connectDevices, remoteDeselected, selectedDeviceId],
+  );
+
+  // Single authoritative Discord Desktop Rich Presence publisher (local PC playback or relayed from Android/Web)
+  useEffect(() => {
+    const bridge = window.yumaDesktop;
+    if (!bridge?.updateDiscordPresence) return;
+
+    if (!me) {
+      lastSentRpcRef.current = null;
+      void bridge.updateDiscordPresence(null).catch(() => {});
+      return;
+    }
+
+    const effective = resolveEffectiveDiscordPresence({
+      rpcEnabled: appearance.discordRpcEnabled !== false,
+      presenceEnabled: Boolean(me.showListening && appearance.discordPresenceEnabled),
+      localTrack: currentTrack,
+      localIsPlaying: isPlaying,
+      localPositionSec: posRef.current,
+      localHasPlayedThisSession: hasLocalPlayedThisSessionRef.current,
+      remoteNowPlaying: effectiveRemoteForRpc,
+      displayOptions: {
+        statusDisplay: appearance.discordStatusDisplay ?? 'artist',
+        activityLayout: appearance.discordActivityLayout ?? 'artist_first',
+        showAlbum: appearance.discordShowAlbum !== false,
+        showTimestamps: appearance.discordShowTimestamps !== false,
+        showButton: appearance.discordShowButton !== false,
+      },
+    });
+
+    const connected = Boolean(discordStatus?.connected);
+    const seekSeq = effective.source === 'local' ? (externalSeekRequest?.seq ?? 0) : 0;
+
+    if (effective.source === 'none' || !effective.payload) {
+      const prev = lastSentRpcRef.current;
+      if (prev?.key !== 'none' || (connected && !prev?.connected)) {
+        lastSentRpcRef.current = { key: 'none', sentAt: Date.now(), positionSec: 0, connected, seekSeq: 0 };
+        void bridge.updateDiscordPresence(null).catch(() => {});
+      }
+      return;
+    }
+
+    const p = effective.payload;
+    const key = [
+      effective.source,
+      p.videoId ?? '',
+      p.title ?? '',
+      p.artist ?? '',
+      p.isPlaying ? 1 : 0,
+      p.statusDisplay ?? 'artist',
+      p.activityLayout ?? 'artist_first',
+      p.showAlbum === false ? 0 : 1,
+      p.showTimestamps === false ? 0 : 1,
+      p.showButton === false ? 0 : 1,
+    ].join('|');
+    const prev = lastSentRpcRef.current;
+    const now = Date.now();
+    const pos = p.positionSec ?? 0;
+
+    let shouldSend = false;
+    if (!prev || prev.key !== key || (connected && !prev.connected) || (effective.source === 'local' && prev.seekSeq !== seekSeq)) {
+      shouldSend = true;
+    } else if (p.isPlaying) {
+      const elapsedSec = Math.max(0, (now - prev.sentAt) / 1000);
+      const projectedPos = prev.positionSec + elapsedSec;
+      if (Math.abs(pos - projectedPos) > 6) {
+        shouldSend = true;
+      }
+    }
+
+    if (!shouldSend) return;
+    lastSentRpcRef.current = { key, sentAt: now, positionSec: pos, connected, seekSeq };
+    void bridge.updateDiscordPresence(p).catch(() => {});
+  }, [
+    me,
+    appearance.discordRpcEnabled,
+    appearance.discordPresenceEnabled,
+    appearance.discordStatusDisplay,
+    appearance.discordActivityLayout,
+    appearance.discordShowAlbum,
+    appearance.discordShowTimestamps,
+    appearance.discordShowButton,
+    discordStatus?.connected,
+    currentTrack?.id,
+    currentTrack?.youtubeVideoId,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.album,
+    currentTrack?.artworkUrl,
+    currentTrack?.durationSec,
+    isPlaying,
+    externalSeekRequest?.seq,
+    effectiveRemoteForRpc,
+  ]);
 
   // Listen Along sync loop
   useEffect(() => {
@@ -642,37 +1593,26 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [listenAlongTarget, apiFetch, playTrack, seekTo, togglePlayPause, showToast]);
 
-  const signInWithDiscord = useCallback(async () => {
+  const signInWithDiscord = useCallback(async (options?: { promptConsent?: boolean }) => {
     setSigningIn(true);
     setAuthError(null);
     setAuthNotice(null);
+    const promptSuffix = options?.promptConsent ? '&prompt=consent' : '';
 
     if (isNativeApp()) {
-      // Android: the on-device server receives the callback and hands us the tokens
+      // Android: open system browser / Chrome Custom Tabs and return via cyanide://auth/callback
       try {
-        const nativeReturn = `${LOCAL_SERVER}/social/callback`;
-        let sessionResult: StoredAuthSession | null = null;
-        const outcome = await openNativeAuth(
-          `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(nativeReturn)}`,
-          async () => {
-            const res = await fetch('/api/local/social-token');
-            if (!res.ok) return false;
-            const data = (await res.json()) as { token?: string | null; refreshToken?: string | null; error?: string | null };
-            if (data.error) {
-              setAuthError(data.error);
-              return true;
-            }
-            if (data.token) {
-              sessionResult = { token: data.token, refreshToken: data.refreshToken ?? null };
-              return true;
-            }
-            return false;
-          },
-        );
-        if (outcome === 'success' && sessionResult) {
-          await persistSession(sessionResult);
-          await refreshMe();
-          showToast('Signed in with Discord');
+        const nativeReturn = 'cyanide://auth/callback';
+        const authUrl = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(nativeReturn)}${promptSuffix}`;
+        const nativeRes = await openNativeDiscordAuth(authUrl);
+        if (nativeRes !== null) {
+          if (nativeRes.outcome === 'success' && nativeRes.token) {
+            await persistSession({ token: nativeRes.token, refreshToken: nativeRes.refreshToken ?? null });
+            await refreshMe();
+            showToast('Signed in with Discord');
+          } else if (nativeRes.outcome === 'error' && nativeRes.error) {
+            setAuthError(nativeRes.error);
+          }
         }
       } catch {
         setAuthError('Unable to reach Cyanide profiles service.');
@@ -685,12 +1625,12 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const isHostedSubpathWeb = !window.yumaDesktop && window.location.hostname === 'f00lish.xyz';
     if (isHostedSubpathWeb) {
       const webReturn = `${window.location.origin}${window.location.pathname}`;
-      window.location.href = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(webReturn)}`;
+      window.location.href = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(webReturn)}${promptSuffix}`;
       return;
     }
 
     const returnUrl = `${window.location.origin}/social/callback`;
-    const authUrl = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(returnUrl)}`;
+    const authUrl = `${SOCIAL_API}/auth/discord/start?return=${encodeURIComponent(returnUrl)}${promptSuffix}`;
 
     try {
       if (window.yumaDesktop?.startOAuth) {
@@ -706,7 +1646,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      // Browser fallback (postMessage & BroadcastChannel only — no localStorage token relay)
+      // Browser fallback (postMessage & BroadcastChannel only, no localStorage token relay)
       const popup = window.open(authUrl, 'cyanide_social_discord', 'width=520,height=720');
       if (!popup) {
         setAuthError('Pop-up was blocked. Allow pop-ups and try again.');
@@ -760,8 +1700,15 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [persistSession, refreshMe, showToast]);
 
+  const reauthorizeDiscord = useCallback(async () => {
+    await signInWithDiscord({ promptConsent: true });
+  }, [signInWithDiscord]);
+
   const signOut = useCallback(async () => {
     stopPlayback();
+    clearAndroidDiscordSdk();
+    setAndroidDiscordSdk(null);
+    await apiFetch(`/me/devices/${encodeURIComponent(localDeviceRef.current.deviceId)}`, { method: 'DELETE' }, false).catch(() => {});
     await apiFetch('/auth/logout', { method: 'POST' }, false).catch(() => {});
     await persistSession(null);
     writeProfileCache(null);
@@ -770,7 +1717,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setFriends([]);
     setListenAlongTarget(null);
     setAuthNotice(null);
-    showToast('Signed out — your library and history were kept.');
+    showToast('Signed out. Your library and history were kept.');
   }, [apiFetch, persistSession, showToast, stopPlayback]);
 
   const updateProfile = useCallback(
@@ -935,8 +1882,18 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       syncing,
       lastSyncedAt,
       friends,
+      remoteNowPlaying: effectiveRemoteForRpc,
+      localDevice,
+      connectDevices,
+      activeRemoteDevice,
+      refreshDevices,
+      selectConnectDevice,
+      deselectRemoteDevice,
+      sendRemoteCommand,
+      androidDiscordSdk,
       listenAlongTarget,
       signInWithDiscord,
+      reauthorizeDiscord,
       signOut,
       refreshMe,
       refreshFriends,
@@ -963,8 +1920,18 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       syncing,
       lastSyncedAt,
       friends,
+      effectiveRemoteForRpc,
+      localDevice,
+      connectDevices,
+      activeRemoteDevice,
+      refreshDevices,
+      selectConnectDevice,
+      deselectRemoteDevice,
+      sendRemoteCommand,
+      androidDiscordSdk,
       listenAlongTarget,
       signInWithDiscord,
+      reauthorizeDiscord,
       signOut,
       refreshMe,
       refreshFriends,

@@ -129,6 +129,7 @@ opencode.json
 # Cyanide Node / Vite / Electron build outputs & local secrets (never push secrets to GitHub!)
 node_modules/
 dist/
+dev-dist/
 dist-web/
 dist-electron/
 release/
@@ -149,3 +150,10 @@ oauth-sessions.json
 public/assets/aistudio/
 *.tmp.ts
 *.tmp.cjs
+
+# Proprietary Discord Social SDK files (downloaded from Discord Developer Portal)
+android/app/src/main/jniLibs/**/libdiscord_partner_sdk.so
+android/app/src/main/cpp/discord_sdk/include/*.h
+android/app/src/main/cpp/discord_sdk/include/*.hpp
+android/app/src/main/cpp/discord_sdk/lib/**/*.so
+android/app/libs/discord_partner_sdk.aar

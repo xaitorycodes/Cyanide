@@ -385,7 +385,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ username }) => {
 
       {/* Profile Hero */}
       <section className="relative rounded-3xl overflow-hidden bg-gradient-to-br from-cyan-500/20 via-violet-500/15 to-black/40 border border-white/10">
-        {/* Banner (Owner / Staff Early Access — supports static PNG/JPG/WebP and animated GIF/WebP) */}
+        {/* Banner (Owner / Staff Early Access; supports static PNG/JPG/WebP and animated GIF/WebP) */}
         {(me.hasBannerAccess || me.bannerUrl) && (
           <div className="relative h-44 sm:h-56 w-full overflow-hidden bg-gradient-to-r from-cyan-500/25 via-indigo-500/25 to-violet-500/25">
             {me.bannerUrl && (
@@ -466,7 +466,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ username }) => {
             {me.bio ? (
               <p className="text-sm text-white/80 max-w-2xl leading-relaxed pt-1">{me.bio}</p>
             ) : (
-              <p className="text-xs text-white/40 italic pt-1">No bio yet — click Edit profile to add one.</p>
+              <p className="text-xs text-white/40 italic pt-1">No bio yet. Click Edit profile to add one.</p>
             )}
           </div>
         </div>

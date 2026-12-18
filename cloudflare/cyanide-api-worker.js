@@ -49,6 +49,12 @@ function decodeBase64Url(input) {
 function isAllowedCyanideCallback(rawUrl, expectedPath) {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'cyanide:') {
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'oauth' && expectedPath === '/auth/google/callback' && parsed.pathname === '/google') return true;
+      if (host === 'oauth' && expectedPath === '/auth/spotify/callback' && parsed.pathname === '/spotify') return true;
+      return false;
+    }
     if (parsed.pathname !== expectedPath) return false;
     const host = parsed.hostname.toLowerCase();
     if (parsed.protocol === 'http:') {

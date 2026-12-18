@@ -1,5 +1,16 @@
 import { createSilentWavUrl } from '../utils/silentAudio';
-import { isNativeApp, setNativeMediaHandlers, stopNativeMediaSession, updateNativeMediaSession } from '../platform/native';
+import { sanitizeAlbumName } from '../utils/albumSanitizer';
+import { isNativeApp, LOCAL_SERVER, setNativeMediaHandlers, stopNativeMediaSession, updateNativeMediaSession, consumePendingNativeProviderOAuth, waitForLocalServer } from '../platform/native';
+import { compactTrackForCloud, mergeCloudPlaylists } from '../utils/cloudSync';
+import {
+  cacheTrackAudio,
+  getCachedTrackBlobUrl,
+  hasCachedTrackAudio,
+  isOfflineCacheSupported,
+  listCachedTrackIds,
+  removeCachedTrackAudio,
+} from '../storage/offlineCache';
+import { formatBytes } from '../utils/format';
 import { getFollowedArtistsSnapshot, mergeFollowedArtists } from '../hooks/useFollowedArtists';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
@@ -23,6 +34,40 @@ import type {
 import { livePayloadToTrack, type LiveTrackPayload } from '../utils/liveTrack';
 import { parseLrc } from '../utils/lrcParser';
 import { computeNextTrackTransition, createCompletionGuard, type AdvanceReason } from '../utils/queuePlayback';
+import { extractArtworkPalette, getCachedArtworkPalette, type ArtworkPalette } from '../utils/artworkPalette';
+import { detectAudioCapabilities } from '../audio/audioCapabilities';
+import { shouldPrepareNextTrack } from '../audio/transitionScheduler';
+import { isSupportedAudioFile, parseAudioMetadata } from '../audio/audioMetadata';
+import type {
+  AudioCapabilities,
+  DownloadTaskState,
+  LocalFolderEntry,
+  LosslessProviderId,
+  LosslessProviderStatus,
+  PlaybackEngineKind,
+  ResolvedAudioQuality,
+} from '../types/music';
+
+export interface LyricsCandidateOption {
+  id: string;
+  provider: string;
+  synced: boolean;
+  wordTimed?: boolean;
+  syncedLyrics?: string | null;
+  plainLyrics?: string | null;
+  durationSec?: number;
+}
+
+interface AutoLyricsResponse {
+  found?: boolean;
+  synced?: boolean;
+  wordTimed?: boolean;
+  provider?: string;
+  syncedLyrics?: string | null;
+  plainLyrics?: string | null;
+  durationSec?: number;
+  candidates?: LyricsCandidateOption[];
+}
 
 const STORAGE_KEYS = {
   PLAYLISTS: 'yuma_win_playlists_v2',
@@ -64,10 +109,14 @@ const DEFAULT_AUDIO_LAB: AudioLabSettings = {
   spatialWidth: 1.25,
   loudnessEnabled: false,
   loudnessDb: 1.2,
+  loudnessTargetLufs: -14,
   eightDEnabled: false,
   eightDSpeedHz: 0.18,
   tempo: 1.0,
   pitchSemitones: 0,
+  preservePitch: true,
+  qualityTier: 'cd_lossless',
+  autoLosslessMatch: true,
   transitionMode: 'crossmix',
   crossfadeDurationSec: 5,
   crossmixStyleId: 'silk_blend',
@@ -95,11 +144,18 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   autoScrobbleEnabled: true,
   discordRpcEnabled: true,
   discordPresenceEnabled: true,
+  discordStatusDisplay: 'artist',
+  discordActivityLayout: 'artist_first',
+  discordShowAlbum: true,
+  discordShowTimestamps: true,
+  discordShowButton: true,
+  lowDataMode: false,
 };
 
 const DEFAULT_INTEGRATIONS: IntegrationsStatus = {
   gemini: false,
   spotify: false,
+  audd: false,
   discord: false,
   listenbrainz: false,
   googleOAuth: false,
@@ -109,6 +165,10 @@ const DEFAULT_INTEGRATIONS: IntegrationsStatus = {
   lrclib: true,
   sponsorblock: true,
   musicTogether: true,
+  directAudioProxy: false,
+  localLibrary: false,
+  losslessEngine: false,
+  serverDownloads: false,
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -149,6 +209,9 @@ interface YumaContextValue {
   setLyricsPanelOpen: (open: boolean) => void;
   toggleLyricsPanel: () => void;
   lyricsAutoStatus: 'idle' | 'loading' | 'synced' | 'plain' | 'not_found';
+  lyricsCandidates: LyricsCandidateOption[];
+  activeLyricsProvider: string | null;
+  selectLyricsCandidate: (index: number) => void;
   effectiveLyricsOffsetMs: number;
   setCurrentTrackLyricsOffset: (offsetMs: number) => void;
   nudgeCurrentTrackLyricsOffset: (deltaMs: number) => void;
@@ -181,6 +244,7 @@ interface YumaContextValue {
   playlists: Playlist[];
   likedTrackIds: string[];
   downloadedTrackIds: string[];
+  downloadingTrackIds: string[];
   blockedArtists: string[];
   history: HistoryEntry[];
   scrobbles: ScrobbleEntry[];
@@ -191,6 +255,26 @@ interface YumaContextValue {
   clearScrobbles: () => void;
   exportScrobblesCsv: () => string;
   addLocalFiles: (files: FileList | File[]) => Promise<void>;
+  localFolders: LocalFolderEntry[];
+  localScanning: boolean;
+  importLocalFolders: (manualPaths?: string[]) => Promise<void>;
+  importDesktopLocalFiles: () => Promise<void>;
+  rescanLocalFolders: () => Promise<void>;
+  removeLocalFolder: (folderId: string) => Promise<void>;
+  losslessProviders: LosslessProviderStatus[];
+  refreshLosslessProviders: () => Promise<void>;
+  configureLosslessProvider: (
+    id: LosslessProviderId,
+    payload: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  reorderLosslessProviders: (order: LosslessProviderId[]) => Promise<void>;
+  testLosslessProvider: (id: LosslessProviderId) => Promise<{ ok: boolean; message: string }>;
+  clearLosslessProviderCredentials: (id: LosslessProviderId) => Promise<void>;
+  downloadTasks: DownloadTaskState[];
+  downloadDir: string;
+  cancelDownload: (trackId: string) => Promise<void>;
+  retryDownload: (trackId: string) => Promise<void>;
+  selectDownloadDir: (manualDir?: string) => Promise<void>;
   toggleLike: (trackId: string) => void;
   toggleDownload: (trackId: string) => void;
   blockArtist: (artist: string) => void;
@@ -216,6 +300,13 @@ interface YumaContextValue {
   shuffle: boolean;
   repeatMode: RepeatMode;
   sleepTimerEndsAt: number | null;
+  sleepTimerEndOfTrack: boolean;
+  upcomingTrack: Track | null;
+  activePlaybackEngine: PlaybackEngineKind;
+  audioCapabilities: AudioCapabilities;
+  reportActiveAudioEngine: (engine: PlaybackEngineKind, loudnessDb?: number | null) => void;
+  reportTabCaptureActive: (active: boolean) => void;
+  adoptPreloadedNextTrack: (nextTrackId: string) => boolean;
   externalSeekRequest: { sec: number; seq: number; autoPlay?: boolean } | null;
   syncExternalPosition: (sec: number) => void;
   syncExternalDuration: (durSec: number) => void;
@@ -240,6 +331,7 @@ interface YumaContextValue {
   moveQueueItem: (fromIdx: number, toIdx: number) => void;
   clearQueue: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
+  setSleepTimerEndOfTrack: (enabled: boolean) => void;
 
   // Audio Lab & Appearance
   audioLab: AudioLabSettings;
@@ -286,7 +378,14 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
   const [lyricsAutoStatus, setLyricsAutoStatus] = useState<'idle' | 'loading' | 'synced' | 'plain' | 'not_found'>('idle');
+  const [lyricsCandidates, setLyricsCandidates] = useState<LyricsCandidateOption[]>([]);
+  const [activeLyricsProvider, setActiveLyricsProvider] = useState<string | null>(null);
   const autoLyricsAttemptedRef = useRef<Map<string, number>>(new Map());
+  const lyricsCandidatesByTrackRef = useRef<Map<string, { candidates: LyricsCandidateOption[]; activeProvider: string | null }>>(
+    new Map(),
+  );
+  const preloadedLyricsRef = useRef<Map<string, { data: AutoLyricsResponse; durationSec: number }>>(new Map());
+  const prefetchedVideoIdsRef = useRef<Set<string>>(new Set());
   const ytRetryCountRef = useRef<Map<string, number>>(new Map());
   const [recapOpen, setRecapOpen] = useState(false);
   const [aodMode, setAodMode] = useState(false);
@@ -331,6 +430,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [downloadedTrackIds, setDownloadedTrackIds] = useState<string[]>(() =>
     readStorage<string[]>(STORAGE_KEYS.DOWNLOADED, []).filter((id) => !isLegacyFakeTrackId(id)),
   );
+  const [downloadingTrackIds, setDownloadingTrackIds] = useState<string[]>([]);
   const [blockedArtists, setBlockedArtists] = useState<string[]>(() =>
     readStorage<string[]>(STORAGE_KEYS.BLOCKED_ARTISTS, []),
   );
@@ -346,15 +446,28 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return cleaned.length > 0 ? cleaned : ['Blinding Lights', 'Die With A Smile', 'Birds of a Feather'];
   });
   const [integrationsStatus, setIntegrationsStatus] = useState<IntegrationsStatus>(DEFAULT_INTEGRATIONS);
+  const [localFolders, setLocalFolders] = useState<LocalFolderEntry[]>([]);
+  const [localScanning, setLocalScanning] = useState<boolean>(false);
+  const [losslessProviders, setLosslessProviders] = useState<LosslessProviderStatus[]>([]);
+  const [downloadTasks, setDownloadTasks] = useState<DownloadTaskState[]>([]);
+  const [downloadDir, setDownloadDir] = useState<string>('');
+  const downloadTasksRef = useRef<DownloadTaskState[]>([]);
+  downloadTasksRef.current = downloadTasks;
+  const losslessProvidersRef = useRef<LosslessProviderStatus[]>([]);
+  losslessProvidersRef.current = losslessProviders;
+  const audioLabRef = useRef<AudioLabSettings>(DEFAULT_AUDIO_LAB);
 
   const [audioLab, setAudioLab] = useState<AudioLabSettings>(() => ({
     ...DEFAULT_AUDIO_LAB,
     ...readStorage<Partial<AudioLabSettings>>(STORAGE_KEYS.AUDIOLAB, {}),
   }));
+  audioLabRef.current = audioLab;
+  const appearanceRef = useRef<AppearanceSettings>(DEFAULT_APPEARANCE);
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => ({
     ...DEFAULT_APPEARANCE,
     ...readStorage<Partial<AppearanceSettings>>(STORAGE_KEYS.APPEARANCE, {}),
   }));
+  appearanceRef.current = appearance;
 
   const allTracks = useMemo(
     () =>
@@ -389,6 +502,10 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [shuffle, setShuffle] = useState<boolean>(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [sleepTimerEndsAt, setSleepTimerEndsAt] = useState<number | null>(null);
+  const [sleepTimerEndOfTrack, setSleepTimerEndOfTrackState] = useState<boolean>(false);
+  const [activePlaybackEngine, setActivePlaybackEngine] = useState<PlaybackEngineKind>('idle');
+  const [currentTrackLoudnessDb, setCurrentTrackLoudnessDb] = useState<number | null>(null);
+  const [tabCaptureActive, setTabCaptureActive] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const toastTimeoutRef = useRef<number | null>(null);
@@ -397,6 +514,10 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const repeatRef = useRef(repeatMode);
   const shuffleRef = useRef(shuffle);
   const positionSecRef = useRef(positionSec);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const sleepTimerEndOfTrackRef = useRef(sleepTimerEndOfTrack);
+  sleepTimerEndOfTrackRef.current = sleepTimerEndOfTrack;
   const seekSeqRef = useRef(0);
   const hasLoadedEngineRef = useRef(false);
   const playbackTokenRef = useRef(0);
@@ -418,8 +539,48 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   positionSecRef.current = positionSec;
 
   const currentTrack = syncedQueue[currentIndex] ?? null;
+  const upcomingTrack = useMemo(() => {
+    if (!currentTrack || repeatMode === 'one' || sleepTimerEndOfTrack) return null;
+    if (currentIndex + 1 < syncedQueue.length) return syncedQueue[currentIndex + 1];
+    if (repeatMode === 'all' && syncedQueue.length > 1) return syncedQueue[0];
+    return null;
+  }, [currentTrack, currentIndex, syncedQueue, repeatMode, sleepTimerEndOfTrack]);
+
   const isActuallyPlaying = Boolean(
     isPlaying && (currentTrack?.youtubeVideoId ? externalDeckPlaying : true),
+  );
+
+  const reportActiveAudioEngine = useCallback((engine: PlaybackEngineKind, loudnessDb?: number | null) => {
+    setActivePlaybackEngine(engine);
+    if (loudnessDb !== undefined) {
+      setCurrentTrackLoudnessDb(loudnessDb);
+    }
+  }, []);
+
+  const reportTabCaptureActive = useCallback((active: boolean) => {
+    setTabCaptureActive(active);
+  }, []);
+
+  const detectedPlatform = useMemo<'windows' | 'mac' | 'android' | 'web'>(() => {
+    if (isNativeApp()) return 'android';
+    const desktopPlat = typeof window !== 'undefined' ? window.yumaDesktop?.platform : undefined;
+    if (desktopPlat === 'win32' || desktopPlat === 'windows') return 'windows';
+    if (desktopPlat === 'darwin' || desktopPlat === 'mac') return 'mac';
+    if (typeof navigator !== 'undefined' && /macintosh|mac os x/i.test(navigator.userAgent)) return 'mac';
+    return 'web';
+  }, []);
+
+  const audioCapabilities = useMemo(
+    () =>
+      detectAudioCapabilities({
+        platform: detectedPlatform,
+        engine: activePlaybackEngine,
+        source: currentTrack?.source ?? 'none',
+        preservePitch: audioLab.preservePitch !== false,
+        tabCaptureActive,
+        hasTrackLoudnessMetadata: currentTrackLoudnessDb !== null,
+      }),
+    [detectedPlatform, activePlaybackEngine, currentTrack?.source, audioLab.preservePitch, tabCaptureActive, currentTrackLoudnessDb],
   );
 
   const effectiveLyricsOffsetMs = useMemo(() => {
@@ -494,6 +655,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         await fetch(`/api/auth/${provider}/logout`, { method: 'POST' });
         await refreshConnectedAccounts();
+        window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider, action: 'disconnected' } }));
         showToast(`Disconnected ${provider === 'google' ? 'Google / YouTube' : 'Spotify'}`);
       } catch {
         showToast('Failed to disconnect account');
@@ -564,6 +726,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return { ok: false, count: 0, error: data.error || 'Sync failed' };
         }
         const count = upsertRemotePlaylists(data.playlists ?? []);
+        window.dispatchEvent(new Event('cyanide:library-updated'));
         showToast(
           count > 0
             ? `Synced ${count} ${provider === 'google' ? 'YouTube' : 'Spotify'} playlist${count === 1 ? '' : 's'}`
@@ -632,6 +795,21 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
       .catch(() => {})
       .finally(() => setTrendingLoading(false));
+
+    // Reconcile persisted offline track IDs with actual bytes stored in Cache Storage / IndexedDB
+    if (isOfflineCacheSupported()) {
+      void listCachedTrackIds().then((actualIds) => {
+        const actualSet = new Set(actualIds);
+        setDownloadedTrackIds((prev) => {
+          const valid = prev.filter((id) => actualSet.has(id));
+          for (const id of actualIds) {
+            if (!valid.includes(id)) valid.push(id);
+          }
+          if (valid.length === prev.length && valid.every((v, i) => v === prev[i])) return prev;
+          return valid;
+        });
+      });
+    }
 
     return () => {
       unsubDiscord?.();
@@ -706,43 +884,6 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEYS.APPEARANCE, JSON.stringify(appearance));
   }, [appearance]);
-
-  // Automatic Discord Background Rich Presence Broadcast (Electron desktop app)
-  useEffect(() => {
-    const bridge = window.yumaDesktop;
-    if (!bridge?.updateDiscordPresence) return;
-
-    if (appearance.discordRpcEnabled === false || !appearance.discordPresenceEnabled || !currentTrack) {
-      void bridge.updateDiscordPresence(null).catch(() => {});
-      return;
-    }
-
-    void bridge
-      .updateDiscordPresence({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album,
-        artworkUrl: currentTrack.artworkUrl,
-        videoId: currentTrack.youtubeVideoId,
-        durationSec: currentTrack.durationSec,
-        positionSec: positionSecRef.current,
-        isPlaying,
-      })
-      .catch(() => {});
-  }, [
-    appearance.discordRpcEnabled,
-    appearance.discordPresenceEnabled,
-    discordStatus?.connected,
-    currentTrack?.id,
-    currentTrack?.youtubeVideoId,
-    currentTrack?.title,
-    currentTrack?.artist,
-    currentTrack?.album,
-    currentTrack?.artworkUrl,
-    currentTrack?.durationSec,
-    isPlaying,
-    externalSeekRequest?.seq,
-  ]);
 
   const scrobbleTrack = useCallback(
     (track: Track, mode: 'auto' | 'manual' = 'manual') => {
@@ -931,10 +1072,30 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [showToast],
   );
 
+  const offlineBlobUrlRef = useRef<string | null>(null);
+
   const startTrackAt = useCallback(
     (targetQueue: Track[], idx: number, triggerCrossmix: boolean) => {
       const target = targetQueue[idx];
       if (!target) return;
+      // Server download takes priority when available so offline playback works without internet
+      const offlineDone = downloadTasksRef.current.find(
+        (d) => d.trackId === target.id && d.status === 'completed',
+      );
+      if (offlineDone && integrationsStatus.serverDownloads) {
+        const offlineStream = `/api/downloads/stream/${encodeURIComponent(target.id)}`;
+        target.localObjectUrl = offlineStream;
+        target.downloadedIsLossless = offlineDone.isLossless;
+        target.isLossless = offlineDone.isLossless;
+        target.codecLabel = offlineDone.codecLabel || target.codecLabel;
+        target.sampleRateHz = offlineDone.sampleRateHz || target.sampleRateHz;
+        target.bitDepth = offlineDone.bitDepth || target.bitDepth;
+      }
+
+      if (offlineBlobUrlRef.current) {
+        URL.revokeObjectURL(offlineBlobUrlRef.current);
+        offlineBlobUrlRef.current = null;
+      }
       hasLoadedEngineRef.current = true;
       playbackTokenRef.current += 1;
       completionGuardRef.current.begin(playbackTokenRef.current);
@@ -955,10 +1116,31 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
         videoId: target.youtubeVideoId ?? null,
         token: playbackTokenRef.current,
       });
+
+      const isAndroidNativeFileOrStream =
+        isNativeApp() &&
+        Boolean(
+          target.safUri ||
+            target.localObjectUrl?.startsWith('/api/local/') ||
+            target.localObjectUrl?.startsWith('/api/downloads/') ||
+            target.localObjectUrl?.startsWith('/api/lossless/'),
+        );
+
       audioEngine.applySettings(audioLab);
-      audioEngine.loadAndPlay(target, triggerCrossmix, false);
+      if (isAndroidNativeFileOrStream) {
+        // Android NativeAudioService handles SAF content://, server local FLACs, downloads, and lossless streams directly
+        audioEngine.pause();
+        setActivePlaybackEngine('android_native');
+        setCurrentTrackLoudnessDb(null);
+      } else {
+        audioEngine.loadAndPlay(target, triggerCrossmix, false);
+        if (!target.youtubeVideoId || target.localObjectUrl) {
+          setActivePlaybackEngine('web_audio_dual_deck');
+          setCurrentTrackLoudnessDb(null);
+        }
+      }
       recordHistory(target);
-      if (!target.localObjectUrl && !target.synthSpec) {
+      if (!target.localObjectUrl && !target.safUri && !target.synthSpec) {
         try {
           window.localStorage.setItem(STORAGE_KEYS.LAST_PLAYED, JSON.stringify({ ...target, lyrics: [] }));
         } catch {
@@ -966,11 +1148,97 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      if (!target.youtubeVideoId && !target.localObjectUrl && !target.synthSpec) {
-        void resolveSpotifyToYouTubeIfNeeded(target);
+      if (!target.localObjectUrl && !target.safUri && !target.synthSpec) {
+        const tokenSnapshot = playbackTokenRef.current;
+        const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+        if (!online) {
+          void hasCachedTrackAudio(target.id).then(async (cached) => {
+            if (!cached || playbackTokenRef.current !== tokenSnapshot) return;
+            const blobUrl = await getCachedTrackBlobUrl(target.id);
+            if (!blobUrl || playbackTokenRef.current !== tokenSnapshot) {
+              if (blobUrl) URL.revokeObjectURL(blobUrl);
+              return;
+            }
+            offlineBlobUrlRef.current = blobUrl;
+            const offlineTrack: Track = { ...target, localObjectUrl: blobUrl, youtubeVideoId: undefined };
+            setQueue((prev) => prev.map((t) => (t.id === target.id ? offlineTrack : t)));
+            audioEngine.loadAndPlay(offlineTrack, triggerCrossmix, false);
+          });
+          return;
+        }
+
+        // Smart Lossless Matching when enabled with an authorized provider & lossless tier selected
+        const isAndroidLowData = isNativeApp() && Boolean(appearanceRef.current.lowDataMode);
+        const tier = audioLabRef.current.qualityTier || 'cd_lossless';
+        const wantsLossless = tier === 'cd_lossless' || tier === 'hi_res' || tier === 'max';
+        const hasEnabledLossless = losslessProvidersRef.current.some((p) => p.enabled && p.configured);
+        if (
+          !isAndroidLowData &&
+          integrationsStatus.losslessEngine &&
+          audioLabRef.current.autoLosslessMatch !== false &&
+          wantsLossless &&
+          hasEnabledLossless
+        ) {
+          void fetch('/api/lossless/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: target.title,
+              artist: target.artist,
+              album: target.album,
+              durationSec: target.durationSec,
+              isrc: target.isrc,
+              qualityTier: tier,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((resolved: ResolvedAudioQuality | null) => {
+              if (!resolved || playbackTokenRef.current !== tokenSnapshot) return;
+              if (resolved.matched && resolved.proxyUrl) {
+                const rateKhz = (resolved.sampleRateHz / 1000).toFixed(resolved.sampleRateHz % 1000 === 0 ? 0 : 1);
+                const patchLossless = (t: Track): Track =>
+                  t.id === target.id
+                    ? {
+                        ...t,
+                        localObjectUrl: resolved.proxyUrl,
+                        codecLabel: resolved.isLossless
+                          ? `${resolved.codec} · ${resolved.bitDepth}-bit / ${rateKhz} kHz`
+                          : `${resolved.codec} · ${resolved.bitrateKbps} kbps`,
+                        sampleRateHz: resolved.sampleRateHz,
+                        bitDepth: resolved.bitDepth,
+                        channels: resolved.channels,
+                        bitrateKbps: resolved.bitrateKbps,
+                        isLossless: resolved.isLossless,
+                        losslessProvider: resolved.provider,
+                        losslessMatchScore: resolved.matchScore,
+                        fallbackReason: resolved.downgradeNote,
+                        artworkUrl: t.artworkUrl || resolved.coverArtUrl,
+                      }
+                    : t;
+                setQueue((prev) => prev.map(patchLossless));
+                setBaseTracks((prev) => prev.map(patchLossless));
+                if (!isNativeApp()) {
+                  const updatedTrack = patchLossless(target);
+                  audioEngine.loadDirectStreamOnActiveDeck(updatedTrack, resolved.proxyUrl, { autoPlay: true });
+                  setActivePlaybackEngine('web_audio_dual_deck');
+                }
+                return;
+              }
+              if (resolved.fallbackReason) {
+                setQueue((prev) =>
+                  prev.map((t) => (t.id === target.id ? { ...t, fallbackReason: resolved.fallbackReason } : t)),
+                );
+              }
+            })
+            .catch(() => {});
+        }
+
+        if (!target.youtubeVideoId) {
+          void resolveSpotifyToYouTubeIfNeeded(target);
+        }
       }
     },
-    [audioLab, recordHistory, resolveSpotifyToYouTubeIfNeeded],
+    [audioLab, integrationsStatus.losslessEngine, integrationsStatus.serverDownloads, recordHistory, resolveSpotifyToYouTubeIfNeeded],
   );
 
   const seekTo = useCallback(
@@ -980,7 +1248,16 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const clamped = Math.max(0, Math.min(maxDur, sec));
       setPositionSec(clamped);
       positionSecRef.current = clamped;
-      if (active?.youtubeVideoId) {
+      if (active?.youtubeVideoId && !active.localObjectUrl && !active.safUri && !audioEngine.isDirectProxyActive()) {
+        seekSeqRef.current += 1;
+        setExternalSeekRequest({ sec: clamped, seq: seekSeqRef.current, autoPlay: opts?.autoPlay });
+      } else if (
+        isNativeApp() &&
+        (active?.safUri ||
+          active?.localObjectUrl?.startsWith('/api/local/') ||
+          active?.localObjectUrl?.startsWith('/api/downloads/') ||
+          active?.localObjectUrl?.startsWith('/api/lossless/'))
+      ) {
         seekSeqRef.current += 1;
         setExternalSeekRequest({ sec: clamped, seq: seekSeqRef.current, autoPlay: opts?.autoPlay });
       } else {
@@ -1192,13 +1469,30 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrack) return;
-    if (currentTrack.youtubeVideoId) {
+    const isAndroidManaged =
+      isNativeApp() &&
+      Boolean(
+        currentTrack.safUri ||
+          currentTrack.localObjectUrl?.startsWith('/api/local/') ||
+          currentTrack.localObjectUrl?.startsWith('/api/downloads/') ||
+          currentTrack.localObjectUrl?.startsWith('/api/lossless/') ||
+          currentTrack.youtubeVideoId,
+      );
+    if (isAndroidManaged || (currentTrack.youtubeVideoId && !currentTrack.localObjectUrl && !audioEngine.isDirectProxyActive())) {
       hasLoadedEngineRef.current = true;
       audioEngine.pause();
+      if (isPlaying && isNativeApp()) {
+        (window as unknown as { CyanideAndroid?: { pauseNativeAudio?: () => void } }).CyanideAndroid?.pauseNativeAudio?.();
+      }
       setIsPlaying((prev) => !prev);
       return;
     }
     if (!hasLoadedEngineRef.current) {
+      if (currentTrack.youtubeVideoId) {
+        hasLoadedEngineRef.current = true;
+        setIsPlaying(true);
+        return;
+      }
       startTrackAt(queueRef.current, currentIndexRef.current, false);
       return;
     }
@@ -1213,6 +1507,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const stopPlayback = useCallback(() => {
     setIsPlaying(false);
+    audioEngine.clearNextDeck();
     audioEngine.pause();
     void stopNativeMediaSession();
     if (!isNativeApp() && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -1226,7 +1521,6 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       hasTrack: Boolean(queueRef.current[currentIndexRef.current]),
       isPlaying: false,
     });
-    void window.yumaDesktop?.updateDiscordPresence?.(null).catch(() => {});
   }, []);
 
   const syncExternalPosition = useCallback((sec: number) => {
@@ -1242,7 +1536,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const prevFetchedDur = autoLyricsAttemptedRef.current.get(active.id);
     if (prevFetchedDur !== undefined && Math.abs(prevFetchedDur - rounded) > 4) {
-      // Actual YouTube audio duration differs noticeably from metadata — re-fetch duration-matched lyrics!
+      // Actual YouTube audio duration differs noticeably from metadata; re-fetch duration-matched lyrics.
       autoLyricsAttemptedRef.current.delete(active.id);
       setCustomLyricsMap((prev) => {
         if (!prev[active.id]) return prev;
@@ -1266,19 +1560,73 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.debug('[CyanidePlayback] suppressed duplicate/stale track-ended event');
       return;
     }
+    if (sleepTimerEndOfTrackRef.current) {
+      sleepTimerEndOfTrackRef.current = false;
+      setSleepTimerEndOfTrackState(false);
+      audioEngine.pause();
+      setIsPlaying(false);
+      setExternalDeckPlaying(false);
+      showToast('Sleep timer paused at end of track');
+      return;
+    }
     console.debug('[CyanidePlayback] track-ended -> advance', { token: playbackTokenRef.current });
     advanceTrack('ended');
-  }, [advanceTrack]);
+  }, [advanceTrack, showToast]);
+
+  const adoptPreloadedNextTrack = useCallback(
+    (nextTrackId: string): boolean => {
+      const q = queueRef.current;
+      const cur = currentIndexRef.current;
+      if (q.length === 0) return false;
+      const nextIdx = cur + 1 < q.length ? cur + 1 : (repeatRef.current === 'all' && q.length > 1 ? 0 : -1);
+      if (nextIdx < 0) return false;
+      const target = q[nextIdx];
+      if (!target || target.id !== nextTrackId) return false;
+
+      hasLoadedEngineRef.current = true;
+      playbackTokenRef.current += 1;
+      completionGuardRef.current.begin(playbackTokenRef.current);
+      ytRetryCountRef.current.delete(target.id);
+      failedYtIdsRef.current.delete(target.id);
+      currentIndexRef.current = nextIdx;
+      setCurrentIndex(nextIdx);
+      setPositionSec(0);
+      positionSecRef.current = 0;
+      setIsPlaying(true);
+      setExternalDeckPlaying(true);
+      recordHistory(target);
+      if (!target.localObjectUrl && !target.synthSpec) {
+        try {
+          window.localStorage.setItem(STORAGE_KEYS.LAST_PLAYED, JSON.stringify({ ...target, lyrics: [] }));
+        } catch {
+          // ignore
+        }
+      }
+      return true;
+    },
+    [recordHistory],
+  );
 
   useEffect(() => {
-    audioEngine.setCallbacks(
-      (pos) => {
-        positionSecRef.current = pos;
-        setPositionSec(pos);
-      },
-      () => handleExternalTrackEnded(),
-    );
-  }, [handleExternalTrackEnded]);
+    audioEngine.setPlaybackPolicy({ repeatMode, sleepEndOfTrack: sleepTimerEndOfTrack });
+  }, [repeatMode, sleepTimerEndOfTrack]);
+
+  // Preload upcoming local track on standby Web Audio deck cleanly
+  useEffect(() => {
+    if (!currentTrack || !upcomingTrack?.localObjectUrl) return;
+    if (
+      shouldPrepareNextTrack({
+        positionSec,
+        durationSec: currentTrack.durationSec,
+        hasNextTrack: true,
+        alreadyPrepared: audioEngine.getPreparedNextTrackId() === upcomingTrack.id,
+        repeatMode,
+        sleepTimerEndOfTrack,
+      })
+    ) {
+      audioEngine.prepareNextDeck(upcomingTrack, upcomingTrack.localObjectUrl, null);
+    }
+  }, [currentTrack, upcomingTrack, positionSec, repeatMode, sleepTimerEndOfTrack]);
 
   // Sleep timer with gentle 3-second fade-out that pauses BOTH YouTube Music & local playback
   const preSleepVolumeRef = useRef<number | null>(null);
@@ -1309,7 +1657,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
         showToast('Sleep timer paused playback');
       } else if (remainingMs <= 3000) {
         if (preSleepVolumeRef.current === null) {
-          preSleepVolumeRef.current = volume;
+          preSleepVolumeRef.current = volumeRef.current;
         }
         const faded = Math.max(0.02, preSleepVolumeRef.current * (remainingMs / 3000));
         setVolumeState(faded);
@@ -1317,7 +1665,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }, 250);
     return () => window.clearInterval(id);
-  }, [sleepTimerEndsAt, showToast, volume]);
+  }, [sleepTimerEndsAt, showToast]);
 
   // Recover automatically when YouTube reports an embed-restricted error (101 / 150) instead of skipping
   const handleExternalPlaybackError = useCallback(
@@ -1336,6 +1684,43 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [nextTrack, resolveSpotifyToYouTubeIfNeeded, showToast],
   );
+
+  useEffect(() => {
+    audioEngine.setCallbacks({
+      onTimeUpdate: (pos) => {
+        positionSecRef.current = pos;
+        setPositionSec(pos);
+      },
+      onDurationChange: (dur) => syncExternalDuration(dur),
+      onPlayingChange: (playing) => {
+        if (audioEngine.isDirectProxyActive()) {
+          setExternalDeckPlaying(playing);
+        }
+      },
+      onEnded: () => handleExternalTrackEnded(),
+      onError: (failedTrack, streamUrl) => {
+        if (streamUrl?.includes('/api/youtube/audio-proxy/') || audioEngine.isDirectProxyActive()) {
+          audioEngine.stopDirectProxy();
+          if (failedTrack.youtubeVideoId) {
+            window.dispatchEvent(
+              new CustomEvent('cyanide:direct-proxy-error', {
+                detail: { videoId: failedTrack.youtubeVideoId, trackId: failedTrack.id },
+              }),
+            );
+            return;
+          }
+        }
+        if (failedTrack.youtubeVideoId) {
+          handleExternalPlaybackError(failedTrack.youtubeVideoId);
+        }
+      },
+      onDeckTransitioned: (nextTrack) => {
+        if (!adoptPreloadedNextTrack(nextTrack.id)) {
+          handleExternalTrackEnded();
+        }
+      },
+    });
+  }, [handleExternalTrackEnded, syncExternalDuration, handleExternalPlaybackError, adoptPreloadedNextTrack]);
 
   const setCurrentTrackLyricsOffset = useCallback((offsetMs: number) => {
     const active = queueRef.current[currentIndexRef.current];
@@ -1493,12 +1878,12 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       navigator.mediaSession.setPositionState({
         duration,
         position: Math.min(duration, Math.max(0, positionWholeSec)),
-        playbackRate: 1,
+        playbackRate: Math.max(0.5, Math.min(2.0, audioLab.tempo || 1)),
       });
     } catch {
       // ignore invalid state during track changes
     }
-  }, [currentTrack, positionWholeSec]);
+  }, [currentTrack, positionWholeSec, audioLab.tempo]);
 
   // Desktop: resize the real window when entering / leaving the mini player
   useEffect(() => {
@@ -1506,16 +1891,25 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [miniWindowMode]);
 
   // Android: single authoritative notification + lock screen controls (stops cleanly when queue cleared)
+  const [nativeSessionResyncTick, setNativeSessionResyncTick] = useState(0);
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    const onResync = () => setNativeSessionResyncTick((t) => t + 1);
+    window.addEventListener('cyanide:native-session-resync', onResync);
+    return () => window.removeEventListener('cyanide:native-session-resync', onResync);
+  }, []);
+
   useEffect(() => {
     if (!isNativeApp()) return;
     if (!currentTrack) {
       void stopNativeMediaSession();
       return;
     }
+    const playlistNames = playlists.map((p) => p.name);
     void updateNativeMediaSession({
       title: currentTrack.title,
       artist: currentTrack.artist,
-      album: currentTrack.album,
+      album: sanitizeAlbumName(currentTrack.album, playlistNames),
       artworkUrl: currentTrack.artworkUrl,
       playing: isPlaying,
       positionSec: positionSecRef.current,
@@ -1523,7 +1917,45 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       liked: likedTrackIds.includes(currentTrack.id),
       repeatMode,
     });
-  }, [currentTrack, isPlaying, externalSeekRequest?.seq, likedTrackIds, repeatMode]);
+  }, [currentTrack, isPlaying, activePlaybackEngine, nativeSessionResyncTick, externalSeekRequest?.seq, likedTrackIds, repeatMode, playlists]);
+
+  const albumResolvedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!currentTrack || !currentTrack.youtubeVideoId) return;
+    const plNames = playlists.map((p) => p.name);
+    if (sanitizeAlbumName(currentTrack.album, plNames)) return;
+    if (albumResolvedRef.current.has(currentTrack.id)) return;
+    albumResolvedRef.current.add(currentTrack.id);
+
+    let cancelled = false;
+    const q = `${currentTrack.title} ${currentTrack.artist}`.trim();
+    if (!q) return;
+    void fetch(`/api/catalog/search?q=${encodeURIComponent(q)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            tracks?: Array<{ youtubeVideoId?: string; title?: string; artist?: string; album?: string }>;
+          } | null,
+        ) => {
+          if (cancelled || !data?.tracks?.length) return;
+          const vid = currentTrack.youtubeVideoId;
+          const exactTitle = currentTrack.title.trim().toLowerCase();
+          const match =
+            data.tracks.find((t) => t.youtubeVideoId && t.youtubeVideoId === vid && sanitizeAlbumName(t.album, plNames)) ||
+            data.tracks.find((t) => t.title?.trim().toLowerCase() === exactTitle && sanitizeAlbumName(t.album, plNames));
+          const realAlbum = sanitizeAlbumName(match?.album, plNames);
+          if (!realAlbum) return;
+          const patch = (t: Track): Track => (t.id === currentTrack.id ? { ...t, album: realAlbum } : t);
+          setQueue((prev) => prev.map(patch));
+          setBaseTracks((prev) => prev.map(patch));
+        },
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, currentTrack?.youtubeVideoId, currentTrack?.album, currentTrack?.title, currentTrack?.artist, playlists]);
 
   const nativeHandlersRef = useRef({
     togglePlayPause: () => {},
@@ -1710,12 +2142,27 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const setSleepTimerMinutes = useCallback(
     (minutes: number | null) => {
+      setSleepTimerEndOfTrackState(false);
       if (minutes === null) {
         setSleepTimerEndsAt(null);
         showToast('Sleep timer cancelled');
       } else {
         setSleepTimerEndsAt(Date.now() + minutes * 60_000);
         showToast(`Sleep timer set for ${minutes} min`);
+      }
+    },
+    [showToast],
+  );
+
+  const setSleepTimerEndOfTrack = useCallback(
+    (enabled: boolean) => {
+      if (enabled) {
+        setSleepTimerEndsAt(null);
+        setSleepTimerEndOfTrackState(true);
+        showToast('Sleep timer: will pause after current track');
+      } else {
+        setSleepTimerEndOfTrackState(false);
+        showToast('Sleep timer cancelled');
       }
     },
     [showToast],
@@ -1732,15 +2179,546 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [showToast],
   );
 
+  const applyDownloadState = useCallback((data: { downloadDir?: string; tasks?: DownloadTaskState[] } | null) => {
+    if (!data) return;
+    if (typeof data.downloadDir === 'string') setDownloadDir(data.downloadDir);
+    if (Array.isArray(data.tasks)) {
+      setDownloadTasks(data.tasks);
+      const completedIds = data.tasks.filter((t) => t.status === 'completed').map((t) => t.trackId);
+      setDownloadedTrackIds((prev) => {
+        const merged = new Set([...completedIds, ...prev.filter((id) => !data.tasks!.some((t) => t.trackId === id && t.status !== 'completed'))]);
+        return Array.from(merged);
+      });
+    }
+  }, []);
+
+  const mergeServerLocalTracks = useCallback((scannedTracks: Track[], folders: LocalFolderEntry[]) => {
+    setLocalFolders((prev) => {
+      const safOnly = prev.filter((f) => f.platform === 'android_saf');
+      return [...folders, ...safOnly];
+    });
+    setBaseTracks((prev) => {
+      const nonServerLocal = prev.filter((t) => !(t.source === 'local' && t.localFilePath));
+      const scannedMap = new Map(scannedTracks.map((t) => [t.id, t]));
+      return [...scannedTracks, ...nonServerLocal.filter((t) => !scannedMap.has(t.id))];
+    });
+  }, []);
+
+  const scanAndroidSafFolders = useCallback(async () => {
+    if (!isNativeApp()) return;
+    const bridge = (window as unknown as {
+      CyanideAndroid?: {
+        scanSafFolders?: () => string;
+        readSafHeaderBase64?: (uri: string, maxBytes: number) => string;
+      };
+    }).CyanideAndroid;
+    if (!bridge?.scanSafFolders) return;
+
+    setLocalScanning(true);
+    try {
+      const parsed = JSON.parse(bridge.scanSafFolders() || '{}') as {
+        folders?: { uri: string; name: string; addedAt?: number; available?: boolean }[];
+        files?: { folderUri: string; uri: string; name: string; mimeType?: string; size?: number }[];
+      };
+      const files = Array.isArray(parsed.files) ? parsed.files : [];
+      const seenFingerprints = new Set<string>();
+      const countByFolder = new Map<string, number>();
+      const importedSaf: Track[] = [];
+
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        let metaBytes = new Uint8Array(0);
+        try {
+          const b64 = bridge.readSafHeaderBase64?.(f.uri, 262144) || '';
+          if (b64) {
+            const bin = atob(b64);
+            metaBytes = new Uint8Array(bin.length);
+            for (let j = 0; j < bin.length; j += 1) metaBytes[j] = bin.charCodeAt(j);
+          }
+        } catch {
+          // fallback to filename metadata
+        }
+        const meta = parseAudioMetadata(metaBytes, f.name, f.size || metaBytes.length);
+        const fingerprint = `${f.size || 0}:${(meta.title || f.name).toLowerCase()}:${(meta.artist || '').toLowerCase()}`;
+        if (seenFingerprints.has(fingerprint)) continue;
+        seenFingerprints.add(fingerprint);
+        countByFolder.set(f.folderUri, (countByFolder.get(f.folderUri) || 0) + 1);
+
+        importedSaf.push({
+          id: `saf-${btoa(unescape(encodeURIComponent(f.uri))).replace(/[^a-zA-Z0-9]/g, '').slice(-16)}`,
+          title: meta.title || f.name.replace(/\.[^.]+$/, ''),
+          artist: meta.artist || 'Device Music',
+          album: meta.album || 'Device Folder',
+          year: meta.year || new Date().getFullYear(),
+          durationSec: Math.max(1, meta.durationSec || 180),
+          bpm: 120,
+          musicalKey: meta.isLossless ? 'Lossless' : 'Local',
+          genre: meta.genre || 'Local Audio',
+          moods: ['All'],
+          source: 'local',
+          codecLabel: meta.codecLabel,
+          sampleRateHz: meta.sampleRateHz,
+          bitDepth: meta.bitDepth,
+          channels: meta.channels,
+          bitrateKbps: meta.bitrateKbps,
+          isLossless: meta.isLossless,
+          isrc: meta.isrc,
+          trackNumber: meta.trackNumber,
+          discNumber: meta.discNumber,
+          accentColor: meta.isLossless ? '#22d3ee' : '#818cf8',
+          secondaryColor: meta.isLossless ? '#10b981' : '#38bdf8',
+          artworkStyle: meta.isLossless ? 'prism' : 'aurora',
+          artworkUrl: meta.artworkDataUrl,
+          safUri: f.uri,
+          folderId: f.folderUri,
+          fileSizeBytes: f.size,
+          lyrics: [],
+          lrcLyrics: meta.lyrics,
+        });
+      }
+
+      const safFolders: LocalFolderEntry[] = (parsed.folders || []).map((fld) => ({
+        id: fld.uri,
+        path: fld.uri,
+        name: fld.name || 'Android Folder',
+        platform: 'android_saf',
+        trackCount: countByFolder.get(fld.uri) || 0,
+        addedAt: fld.addedAt || Date.now(),
+        lastScannedAt: Date.now(),
+        available: fld.available !== false,
+        error: fld.available === false ? 'Folder permission revoked or drive unavailable.' : undefined,
+      }));
+
+      setLocalFolders((prev) => [...prev.filter((f) => f.platform !== 'android_saf'), ...safFolders]);
+      setBaseTracks((prev) => {
+        const keep = prev.filter((t) => !t.safUri);
+        return [...importedSaf, ...keep];
+      });
+    } catch {
+      // ignore invalid SAF JSON
+    } finally {
+      setLocalScanning(false);
+    }
+  }, []);
+
+  // Load persisted server local library, lossless providers, and downloads on capability readiness
+  useEffect(() => {
+    if (integrationsStatus.localLibrary) {
+      fetch('/api/local/library')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { folders?: LocalFolderEntry[]; tracks?: Track[] } | null) => {
+          if (data?.tracks && data?.folders) mergeServerLocalTracks(data.tracks, data.folders);
+        })
+        .catch(() => {});
+    }
+    if (integrationsStatus.losslessEngine) {
+      fetch('/api/lossless/providers')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { providers?: LosslessProviderStatus[] } | null) => {
+          if (data?.providers) setLosslessProviders(data.providers);
+        })
+        .catch(() => {});
+    }
+    if (integrationsStatus.serverDownloads) {
+      fetch('/api/downloads')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { downloadDir?: string; tasks?: DownloadTaskState[] } | null) => applyDownloadState(data))
+        .catch(() => {});
+    }
+  }, [integrationsStatus.localLibrary, integrationsStatus.losslessEngine, integrationsStatus.serverDownloads, mergeServerLocalTracks, applyDownloadState]);
+
+  // Android SAF initial scan + picker listener
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    void scanAndroidSafFolders();
+    const onSafPicked = () => {
+      void scanAndroidSafFolders();
+      showToast('Music folder imported');
+    };
+    window.addEventListener('cyanide:saf-folder-picked', onSafPicked);
+    return () => window.removeEventListener('cyanide:saf-folder-picked', onSafPicked);
+  }, [scanAndroidSafFolders, showToast]);
+
+  // Poll active server downloads until idle
+  const hasActiveDownloads = downloadTasks.some((t) => t.status === 'downloading' || t.status === 'queued');
+  useEffect(() => {
+    if (!integrationsStatus.serverDownloads || !hasActiveDownloads) return;
+    const id = window.setInterval(() => {
+      fetch('/api/downloads')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { downloadDir?: string; tasks?: DownloadTaskState[] } | null) => applyDownloadState(data))
+        .catch(() => {});
+    }, 800);
+    return () => window.clearInterval(id);
+  }, [integrationsStatus.serverDownloads, hasActiveDownloads, applyDownloadState]);
+
+  const importLocalFolders = useCallback(
+    async (manualPaths?: string[]) => {
+      if (isNativeApp()) {
+        const bridge = (window as unknown as { CyanideAndroid?: { pickSafMusicFolder?: () => void } }).CyanideAndroid;
+        if (bridge?.pickSafMusicFolder) {
+          bridge.pickSafMusicFolder();
+          return;
+        }
+      }
+      let paths = manualPaths && manualPaths.length > 0 ? manualPaths : [];
+      if (paths.length === 0 && window.yumaDesktop?.pickMusicFolders) {
+        paths = await window.yumaDesktop.pickMusicFolders();
+      }
+      if (paths.length === 0) return;
+
+      setLocalScanning(true);
+      try {
+        const res = await fetch('/api/local/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          error?: string;
+          folders?: LocalFolderEntry[];
+          tracks?: Track[];
+        } | null;
+        if (!res.ok || !data?.ok) {
+          showToast(data?.error || 'Could not import folder');
+          return;
+        }
+        if (data.tracks && data.folders) mergeServerLocalTracks(data.tracks, data.folders);
+        showToast(`Imported ${paths.length} music folder${paths.length > 1 ? 's' : ''}`);
+      } finally {
+        setLocalScanning(false);
+      }
+    },
+    [mergeServerLocalTracks, showToast],
+  );
+
+  const importDesktopLocalFiles = useCallback(async () => {
+    if (!window.yumaDesktop?.pickMusicFiles) return;
+    const paths = await window.yumaDesktop.pickMusicFiles();
+    if (!paths || paths.length === 0) return;
+    setLocalScanning(true);
+    try {
+      const res = await fetch('/api/local/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        summary?: { added: number; skippedDuplicates: number };
+        folders?: LocalFolderEntry[];
+        tracks?: Track[];
+      } | null;
+      if (res.ok && data?.ok && data.tracks && data.folders) {
+        mergeServerLocalTracks(data.tracks, data.folders);
+        const dupMsg = data.summary?.skippedDuplicates ? ` (${data.summary.skippedDuplicates} duplicates skipped)` : '';
+        showToast(`Added ${data.summary?.added ?? paths.length} audio file(s)${dupMsg}`);
+      }
+    } finally {
+      setLocalScanning(false);
+    }
+  }, [mergeServerLocalTracks, showToast]);
+
+  const rescanLocalFolders = useCallback(async () => {
+    setLocalScanning(true);
+    try {
+      if (isNativeApp()) {
+        await scanAndroidSafFolders();
+        showToast('Rescanned Android music folders');
+        return;
+      }
+      const res = await fetch('/api/local/rescan', { method: 'POST' });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        summary?: { added: number; updated: number; removed: number };
+        folders?: LocalFolderEntry[];
+        tracks?: Track[];
+      } | null;
+      if (res.ok && data?.ok && data.tracks && data.folders) {
+        mergeServerLocalTracks(data.tracks, data.folders);
+        showToast(
+          `Rescan complete (+${data.summary?.added ?? 0} added, ${data.summary?.removed ?? 0} removed)`,
+        );
+      }
+    } finally {
+      setLocalScanning(false);
+    }
+  }, [mergeServerLocalTracks, scanAndroidSafFolders, showToast]);
+
+  const removeLocalFolder = useCallback(
+    async (folderId: string) => {
+      if (isNativeApp() && folderId.startsWith('content://')) {
+        const bridge = (window as unknown as { CyanideAndroid?: { removeSafFolder?: (uri: string) => boolean } }).CyanideAndroid;
+        bridge?.removeSafFolder?.(folderId);
+        setLocalFolders((prev) => prev.filter((f) => f.id !== folderId));
+        setBaseTracks((prev) => prev.filter((t) => t.folderId !== folderId));
+        showToast('Removed Android music folder');
+        return;
+      }
+      const res = await fetch(`/api/local/folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' });
+      const data = (await res.json().catch(() => null)) as { folders?: LocalFolderEntry[]; tracks?: Track[] } | null;
+      if (data?.tracks && data?.folders) {
+        mergeServerLocalTracks(data.tracks, data.folders);
+        showToast('Removed folder from library');
+      }
+    },
+    [mergeServerLocalTracks, showToast],
+  );
+
+  const refreshLosslessProviders = useCallback(async () => {
+    const res = await fetch('/api/lossless/providers').catch(() => null);
+    if (res?.ok) {
+      const data = (await res.json().catch(() => null)) as { providers?: LosslessProviderStatus[] } | null;
+      if (data?.providers) setLosslessProviders(data.providers);
+    }
+  }, []);
+
+  const configureLosslessProvider = useCallback(
+    async (id: LosslessProviderId, payload: Record<string, unknown>) => {
+      const res = await fetch(`/api/lossless/providers/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => null);
+      const data = (await res?.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        providers?: LosslessProviderStatus[];
+      } | null;
+      if (data?.providers) setLosslessProviders(data.providers);
+      return { ok: Boolean(res?.ok && data?.ok), error: data?.error };
+    },
+    [],
+  );
+
+  const reorderLosslessProviders = useCallback(async (order: LosslessProviderId[]) => {
+    const res = await fetch('/api/lossless/providers/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order }),
+    }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { providers?: LosslessProviderStatus[] } | null;
+    if (data?.providers) setLosslessProviders(data.providers);
+  }, []);
+
+  const testLosslessProvider = useCallback(async (id: LosslessProviderId) => {
+    const res = await fetch(`/api/lossless/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as {
+      ok?: boolean;
+      message?: string;
+      providers?: LosslessProviderStatus[];
+    } | null;
+    if (data?.providers) setLosslessProviders(data.providers);
+    return { ok: Boolean(data?.ok), message: data?.message || 'Test request failed' };
+  }, []);
+
+  const clearLosslessProviderCredentials = useCallback(async (id: LosslessProviderId) => {
+    const res = await fetch(`/api/lossless/providers/${encodeURIComponent(id)}/credentials`, { method: 'DELETE' }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { providers?: LosslessProviderStatus[] } | null;
+    if (data?.providers) setLosslessProviders(data.providers);
+  }, []);
+
+  const cancelDownload = useCallback(async (trackId: string) => {
+    const res = await fetch(`/api/downloads/${encodeURIComponent(trackId)}/cancel`, { method: 'POST' }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { downloadDir?: string; tasks?: DownloadTaskState[] } | null;
+    applyDownloadState(data);
+  }, [applyDownloadState]);
+
+  const retryDownload = useCallback(async (trackId: string) => {
+    const res = await fetch(`/api/downloads/${encodeURIComponent(trackId)}/retry`, { method: 'POST' }).catch(() => null);
+    const data = (await res?.json().catch(() => null)) as { downloadDir?: string; tasks?: DownloadTaskState[] } | null;
+    applyDownloadState(data);
+  }, [applyDownloadState]);
+
+  const selectDownloadDir = useCallback(
+    async (manualDir?: string) => {
+      const next = manualDir || (await window.yumaDesktop?.pickDownloadDir?.());
+      if (!next) return;
+      const res = await fetch('/api/downloads/directory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ directory: next }),
+      }).catch(() => null);
+      const data = (await res?.json().catch(() => null)) as {
+        ok?: boolean;
+        downloadDir?: string;
+        tasks?: DownloadTaskState[];
+        error?: string;
+      } | null;
+      if (res?.ok && data?.ok) {
+        applyDownloadState(data);
+        showToast(`Downloads folder set to ${data.downloadDir}`);
+      } else {
+        showToast(data?.error || 'Could not update downloads folder');
+      }
+    },
+    [applyDownloadState, showToast],
+  );
+
   const toggleDownload = useCallback(
     (trackId: string) => {
-      setDownloadedTrackIds((prev) => {
-        const exists = prev.includes(trackId);
-        showToast(exists ? 'Removed from Offline Cache' : 'Cached for offline listening');
-        return exists ? prev.filter((id) => id !== trackId) : [trackId, ...prev];
-      });
+      const hasServerTask = downloadTasksRef.current.some((t) => t.trackId === trackId && t.status === 'completed');
+      if (downloadedTrackIds.includes(trackId) || hasServerTask) {
+        if (integrationsStatus.serverDownloads) {
+          void fetch(`/api/downloads/${encodeURIComponent(trackId)}`, { method: 'DELETE' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { downloadDir?: string; tasks?: DownloadTaskState[] } | null) => applyDownloadState(data))
+            .catch(() => {});
+        }
+        void removeCachedTrackAudio(trackId);
+        setDownloadedTrackIds((prev) => prev.filter((id) => id !== trackId));
+        showToast('Removed offline download');
+        return;
+      }
+      if (downloadingTrackIds.includes(trackId)) {
+        showToast('Download already in progress…');
+        return;
+      }
+
+      const candidate =
+        queueRef.current.find((t) => t.id === trackId) ||
+        baseTracks.find((t) => t.id === trackId) ||
+        liveTrendingTracks.find((t) => t.id === trackId);
+      if (!candidate) {
+        showToast('Track unavailable for download');
+        return;
+      }
+
+      setDownloadingTrackIds((prev) => (prev.includes(trackId) ? prev : [...prev, trackId]));
+      showToast(`Preparing download for "${candidate.title}"…`);
+
+      void (async () => {
+        try {
+          let sourceUrl = candidate.localObjectUrl || '';
+          let codecLabel = candidate.codecLabel;
+          let sampleRateHz = candidate.sampleRateHz;
+          let bitDepth = candidate.bitDepth;
+          let channels = candidate.channels || 2;
+          let isLossless = Boolean(candidate.isLossless);
+          let providerName = candidate.losslessProvider || 'YouTube Audio';
+
+          const tier = audioLabRef.current.qualityTier || 'cd_lossless';
+          const wantsLossless = tier === 'cd_lossless' || tier === 'hi_res' || tier === 'max';
+          const hasEnabledLossless = losslessProvidersRef.current.some((p) => p.enabled && p.configured);
+
+          if (!sourceUrl && integrationsStatus.losslessEngine && wantsLossless && hasEnabledLossless) {
+            const lRes = await fetch('/api/lossless/resolve', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                title: candidate.title,
+                artist: candidate.artist,
+                album: candidate.album,
+                durationSec: candidate.durationSec,
+                isrc: candidate.isrc,
+                qualityTier: tier,
+              }),
+            }).catch(() => null);
+            const resolved = (await lRes?.json().catch(() => null)) as ResolvedAudioQuality | null;
+            if (resolved?.matched && resolved.proxyUrl) {
+              sourceUrl = resolved.proxyUrl;
+              const rateKhz = (resolved.sampleRateHz / 1000).toFixed(resolved.sampleRateHz % 1000 === 0 ? 0 : 1);
+              codecLabel = resolved.isLossless
+                ? `${resolved.codec} · ${resolved.bitDepth}-bit / ${rateKhz} kHz`
+                : `${resolved.codec} · ${resolved.bitrateKbps} kbps`;
+              sampleRateHz = resolved.sampleRateHz;
+              bitDepth = resolved.bitDepth;
+              channels = resolved.channels;
+              isLossless = resolved.isLossless;
+              providerName = resolved.provider;
+            }
+          }
+
+          if (!sourceUrl) {
+            let videoId = candidate.youtubeVideoId;
+            if (!videoId) {
+              const params = new URLSearchParams({
+                title: candidate.title,
+                artist: candidate.artist,
+                durationSec: String(Math.round(candidate.durationSec || 0)),
+              });
+              const res = await fetch(`${LOCAL_SERVER}/api/youtube/resolve?${params.toString()}`).catch(() => null);
+              if (res?.ok) {
+                const resolved = (await res.json().catch(() => null)) as { youtubeVideoId?: string } | null;
+                if (resolved?.youtubeVideoId) videoId = resolved.youtubeVideoId;
+              }
+            }
+            if (videoId) {
+              sourceUrl = `/api/youtube/audio-proxy/${encodeURIComponent(videoId)}`;
+              isLossless = false;
+              codecLabel = 'AAC · 256 kbps (Compressed)';
+              sampleRateHz = 44100;
+              bitDepth = 16;
+              providerName = 'YouTube Music';
+            }
+          }
+
+          if (integrationsStatus.serverDownloads && sourceUrl && !sourceUrl.startsWith('blob:')) {
+            const startRes = await fetch('/api/downloads/start', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                trackId: candidate.id,
+                title: candidate.title,
+                artist: candidate.artist,
+                album: candidate.album,
+                artworkUrl: candidate.artworkUrl,
+                sourceUrl,
+                codecLabel,
+                sampleRateHz,
+                bitDepth,
+                channels,
+                isLossless,
+                qualityLabel: isLossless ? `Lossless · ${codecLabel}` : `Compressed · ${codecLabel}`,
+                provider: providerName,
+              }),
+            });
+            const data = (await startRes.json().catch(() => null)) as {
+              ok?: boolean;
+              duplicate?: boolean;
+              error?: string;
+              downloadDir?: string;
+              tasks?: DownloadTaskState[];
+            } | null;
+            applyDownloadState(data);
+            if (!startRes.ok || !data?.ok) {
+              showToast(data?.error || 'Could not start download');
+            } else if (data.duplicate) {
+              showToast('Already downloaded or queued');
+            }
+            return;
+          }
+
+          if (!isOfflineCacheSupported()) {
+            showToast('Offline storage is unavailable in this environment');
+            return;
+          }
+          const cacheUrl =
+            sourceUrl.startsWith('/') && isNativeApp() ? `${LOCAL_SERVER}${sourceUrl}` : sourceUrl;
+          const result = await cacheTrackAudio(candidate, cacheUrl);
+          if (result.ok) {
+            setDownloadedTrackIds((prev) => (prev.includes(trackId) ? prev : [trackId, ...prev]));
+            const sizeLabel = result.bytes ? ` (${formatBytes(result.bytes)})` : '';
+            showToast(`Saved "${candidate.title}" offline${sizeLabel}`);
+          } else {
+            showToast(result.error || `Could not cache "${candidate.title}" offline`);
+          }
+        } finally {
+          setDownloadingTrackIds((prev) => prev.filter((id) => id !== trackId));
+        }
+      })();
     },
-    [showToast],
+    [
+      downloadedTrackIds,
+      downloadingTrackIds,
+      baseTracks,
+      liveTrendingTracks,
+      integrationsStatus.serverDownloads,
+      integrationsStatus.losslessEngine,
+      applyDownloadState,
+      showToast,
+    ],
   );
 
   const blockArtist = useCallback(
@@ -1767,73 +2745,116 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addLocalFiles = useCallback(
     async (files: FileList | File[]) => {
-      const list = Array.from(files).filter(
-        (f) => f.type.startsWith('audio/') || /\.(flac|mp3|wav|ogg|m4a|opus|aac)$/i.test(f.name),
-      );
+      const list = Array.from(files).filter((f) => isSupportedAudioFile(f.name, f.type));
       if (list.length === 0) {
-        showToast('No supported audio files found');
+        showToast('No supported audio files found (supports FLAC, ALAC, WAV, AIFF, MP3, AAC/M4A, OGG/Opus, WMA)');
         return;
       }
 
       const palettePairs: [string, string, Track['artworkStyle']][] = [
+        ['#22d3ee', '#10b981', 'prism'],
         ['#6c8cff', '#38bdf8', 'aurora'],
-        ['#10b981', '#22d3ee', 'prism'],
         ['#f472b6', '#fb923c', 'horizon'],
         ['#eab308', '#f97316', 'vinyl'],
       ];
 
-      const imported: Track[] = await Promise.all(
-        list.map(async (file, idx) => {
-          const objectUrl = URL.createObjectURL(file);
-          const durationSec = await new Promise<number>((resolve) => {
+      const existingKeys = new Set(
+        baseTracks
+          .filter((t) => t.source === 'local')
+          .map((t) => `${t.fileSizeBytes || 0}:${t.title.toLowerCase()}:${t.artist.toLowerCase()}`),
+      );
+
+      let skippedDuplicates = 0;
+      const imported: Track[] = [];
+
+      for (let idx = 0; idx < list.length; idx += 1) {
+        const file = list[idx];
+        let metaBytes = new Uint8Array(0);
+        try {
+          const headLen = Math.min(file.size, 512 * 1024);
+          const headBuf = new Uint8Array(await file.slice(0, headLen).arrayBuffer());
+          if (file.size > headLen) {
+            const tailLen = Math.min(64 * 1024, file.size - headLen);
+            const tailBuf = new Uint8Array(await file.slice(file.size - tailLen, file.size).arrayBuffer());
+            metaBytes = new Uint8Array(headBuf.length + tailBuf.length);
+            metaBytes.set(headBuf, 0);
+            metaBytes.set(tailBuf, headBuf.length);
+          } else {
+            metaBytes = headBuf;
+          }
+        } catch {
+          // fallback cleanly
+        }
+
+        const meta = parseAudioMetadata(metaBytes, file.name, file.size);
+        const dupKey = `${file.size}:${(meta.title || file.name).toLowerCase()}:${(meta.artist || 'Local Library').toLowerCase()}`;
+        if (existingKeys.has(dupKey)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        existingKeys.add(dupKey);
+
+        const objectUrl = URL.createObjectURL(file);
+        let durationSec = meta.durationSec;
+        if (!durationSec || durationSec <= 0) {
+          durationSec = await new Promise<number>((resolve) => {
             const probe = new Audio();
             probe.preload = 'metadata';
             probe.src = objectUrl;
             probe.onloadedmetadata = () => resolve(Number.isFinite(probe.duration) ? Math.round(probe.duration) : 180);
             probe.onerror = () => resolve(180);
           });
+        }
 
-          const ext = file.name.split('.').pop()?.toUpperCase() ?? 'AUDIO';
-          const cleanName = file.name.replace(/\.[^.]+$/, '');
-          const parts = cleanName.split(' - ');
-          const artist = parts.length > 1 ? parts[0].trim() : 'Local Library';
-          const title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : cleanName;
-          const [accent, secondary, style] = palettePairs[idx % palettePairs.length];
-          const isFlacOrWav = ext === 'FLAC' || ext === 'WAV';
+        const [accent, secondary, style] = palettePairs[idx % palettePairs.length];
+        imported.push({
+          id: `local-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          title: meta.title || file.name.replace(/\.[^.]+$/, ''),
+          artist: meta.artist || 'Local Library',
+          album: meta.album || 'Local Audio Files',
+          year: meta.year || new Date().getFullYear(),
+          durationSec,
+          bpm: 120,
+          musicalKey: meta.isLossless ? 'Lossless' : 'Local',
+          genre: meta.genre || 'Local Audio',
+          moods: ['All'],
+          source: 'local',
+          codecLabel: meta.codecLabel,
+          sampleRateHz: meta.sampleRateHz,
+          bitDepth: meta.bitDepth,
+          channels: meta.channels,
+          bitrateKbps:
+            meta.bitrateKbps > 0
+              ? meta.bitrateKbps
+              : Math.max(128, Math.round((file.size * 8) / Math.max(1, durationSec) / 1000)),
+          isLossless: meta.isLossless,
+          isrc: meta.isrc,
+          trackNumber: meta.trackNumber,
+          discNumber: meta.discNumber,
+          accentColor: accent,
+          secondaryColor: secondary,
+          artworkStyle: style,
+          artworkUrl: meta.artworkDataUrl,
+          localObjectUrl: objectUrl,
+          fileSizeBytes: file.size,
+          lyrics: [],
+          lrcLyrics: meta.lyrics,
+        });
+      }
 
-          return {
-            id: `local-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            title,
-            artist,
-            album: 'Local Audio Files',
-            year: new Date().getFullYear(),
-            durationSec,
-            bpm: 120,
-            musicalKey: 'Local',
-            genre: 'Local Audio',
-            moods: ['All'],
-            source: 'local',
-            codecLabel: isFlacOrWav ? `${ext} · Lossless Local` : `${ext} · Local Audio`,
-            sampleRateHz: isFlacOrWav ? 96000 : 48000,
-            bitDepth: isFlacOrWav ? 24 : 16,
-            bitrateKbps: Math.max(128, Math.round((file.size * 8) / Math.max(1, durationSec) / 1000)),
-            accentColor: accent,
-            secondaryColor: secondary,
-            artworkStyle: style,
-            localObjectUrl: objectUrl,
-            fileSizeBytes: file.size,
-            lyrics: [],
-          };
-        }),
-      );
+      if (imported.length === 0) {
+        showToast(skippedDuplicates > 0 ? `Skipped ${skippedDuplicates} duplicate file(s)` : 'No new files imported');
+        return;
+      }
 
       setBaseTracks((prev) => [...imported, ...prev]);
-      showToast(`Imported ${imported.length} local track${imported.length > 1 ? 's' : ''}`);
+      const dupSuffix = skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicate skipped)` : '';
+      showToast(`Imported ${imported.length} local track${imported.length > 1 ? 's' : ''}${dupSuffix}`);
       if (imported[0]) {
         playTrack(imported[0], [...imported, ...queueRef.current]);
       }
     },
-    [playTrack, showToast],
+    [baseTracks, playTrack, showToast],
   );
 
   const createPlaylist = useCallback(
@@ -2059,8 +3080,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     history.slice(0, 400).forEach((h) => referencedIds.add(h.trackId));
     const compactTracks = allTracks
       .filter((t) => referencedIds.has(t.id))
-      .slice(0, 800)
-      .map((t) => ({ ...t, lyrics: undefined, lrcLyrics: undefined }));
+      .slice(0, 2500)
+      .map(compactTrackForCloud);
+    const { lowDataMode: _omitLowData, ...syncedAppearance } = appearance;
     return {
       v: 2,
       likedTrackIds,
@@ -2069,7 +3091,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       scrobbles: scrobbles.slice(0, 500),
       followedArtists: getFollowedArtistsSnapshot(),
       searchHistory: searchHistory.slice(0, 40),
-      appearance,
+      appearance: syncedAppearance,
       audioLab,
       tracks: compactTracks,
     };
@@ -2087,13 +3109,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (Array.isArray(snapshot.playlists)) {
         const incomingPls = snapshot.playlists as Playlist[];
-        setPlaylists((prev) => {
-          const byId = new Map(prev.map((p) => [p.id, p]));
-          for (const pl of incomingPls) {
-            if (pl?.id && !byId.has(pl.id)) byId.set(pl.id, pl);
-          }
-          return Array.from(byId.values());
-        });
+        setPlaylists((prev) => mergeCloudPlaylists(prev, incomingPls));
       }
       if (Array.isArray(snapshot.history)) {
         const incomingHist = snapshot.history as HistoryEntry[];
@@ -2136,7 +3152,11 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (snapshot.appearance && typeof snapshot.appearance === 'object') {
         const hasLocalAppearance = opts?.preserveLocalPrefs && Boolean(window.localStorage.getItem(STORAGE_KEYS.APPEARANCE));
         if (!hasLocalAppearance) {
-          setAppearance((prev) => ({ ...prev, ...(snapshot.appearance as Partial<AppearanceSettings>) }));
+          setAppearance((prev) => ({
+            ...prev,
+            ...(snapshot.appearance as Partial<AppearanceSettings>),
+            lowDataMode: prev.lowDataMode,
+          }));
         }
       }
       if (snapshot.audioLab && typeof snapshot.audioLab === 'object') {
@@ -2191,6 +3211,34 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearTimeout(timer);
   }, [hasLocalBackend, likedTrackIds, playlists, history, scrobbles, searchHistory, appearance, audioLab, exportCloudState]);
 
+  // Android: complete pending Google/Spotify OAuth if the OS recreated WebView on deep-link return
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    const pending = consumePendingNativeProviderOAuth();
+    if (!pending || pending.error || !pending.code) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await waitForLocalServer();
+        const res = await fetch(`/api/auth/${pending.provider}/exchange`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: pending.code, state: pending.state ?? '' }),
+        });
+        if (!res.ok || cancelled) return;
+        await refreshConnectedAccounts();
+        window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider: pending.provider, action: 'connected' } }));
+        await syncPlaylistsFromProvider(pending.provider);
+      } catch {
+        // ignore cold-start exchange failure; user can retry in Settings
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshConnectedAccounts, syncPlaylistsFromProvider]);
+
   useEffect(() => {
     nativeHandlersRef.current = {
       togglePlayPause,
@@ -2234,12 +3282,157 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     showToast('Local library restored to factory state');
   }, [hasLocalBackend, showToast]);
 
+  const selectLyricsCandidate = useCallback(
+    (index: number) => {
+      const active = queueRef.current[currentIndexRef.current];
+      if (!active) return;
+      const cand = lyricsCandidates[index];
+      if (!cand) return;
+
+      if (cand.syncedLyrics) {
+        const parsed = parseLrc(cand.syncedLyrics);
+        if (parsed.length > 0) {
+          updateTrackLyrics(active.id, parsed);
+          setLyricsAutoStatus('synced');
+          setActiveLyricsProvider(cand.provider);
+          lyricsCandidatesByTrackRef.current.set(active.id, {
+            candidates: lyricsCandidates,
+            activeProvider: cand.provider,
+          });
+          showToast(`Switched lyrics source to ${cand.provider}`);
+          return;
+        }
+      }
+      if (cand.plainLyrics) {
+        const rawLines = cand.plainLyrics.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const stepMs = Math.max(
+          2400,
+          Math.floor((Math.max(30, active.durationSec) * 1000) / Math.max(1, rawLines.length)),
+        );
+        updateTrackLyrics(
+          active.id,
+          rawLines.map((text, idx) => ({
+            timeMs: idx * stepMs,
+            endMs: (idx + 1) * stepMs - 100,
+            text: text.trim(),
+          })),
+        );
+        setLyricsAutoStatus('plain');
+        setActiveLyricsProvider(cand.provider);
+        lyricsCandidatesByTrackRef.current.set(active.id, {
+          candidates: lyricsCandidates,
+          activeProvider: cand.provider,
+        });
+        showToast(`Switched lyrics source to ${cand.provider}`);
+      }
+    },
+    [lyricsCandidates, updateTrackLyrics, showToast],
+  );
+
+  // Proactive stream + lyrics prefetching for the upcoming queue track (paused on Android Low Data Mode)
+  useEffect(() => {
+    if (!currentTrack) return;
+    if (isNativeApp() && appearance.lowDataMode) return;
+    const upcoming =
+      queue[currentIndex + 1] ?? (repeatMode === 'all' && queue.length > 1 ? queue[0] : null);
+    if (!upcoming || upcoming.id === currentTrack.id) return;
+
+    if (upcoming.youtubeVideoId && !prefetchedVideoIdsRef.current.has(upcoming.youtubeVideoId)) {
+      if (prefetchedVideoIdsRef.current.size > 100) prefetchedVideoIdsRef.current.clear();
+      prefetchedVideoIdsRef.current.add(upcoming.youtubeVideoId);
+      const preferParam = isNativeApp() ? 'mp4' : 'opus';
+      const prefix = isNativeApp() ? LOCAL_SERVER : '';
+      void fetch(`${prefix}/api/youtube/prefetch/${encodeURIComponent(upcoming.youtubeVideoId)}?prefer=${preferParam}`).catch(() => {});
+    } else if (!upcoming.youtubeVideoId && !upcoming.localObjectUrl && !upcoming.synthSpec) {
+      void resolveSpotifyToYouTubeIfNeeded(upcoming);
+    }
+
+    const hasUpcomingLyrics =
+      (upcoming.lyrics?.length ?? 0) > 0 || Boolean(upcoming.lrcLyrics) || Boolean(customLyricsMap[upcoming.id]?.length);
+    if (!hasUpcomingLyrics && upcoming.title && !preloadedLyricsRef.current.has(upcoming.id)) {
+      const controller = new AbortController();
+      const params = new URLSearchParams({
+        title: upcoming.title,
+        artist: upcoming.artist,
+        durationSec: String(Math.round(upcoming.durationSec)),
+      });
+      if (upcoming.youtubeVideoId) params.set('videoId', upcoming.youtubeVideoId);
+      fetch(`/api/lyrics/auto?${params.toString()}`, { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: AutoLyricsResponse | null) => {
+          if (controller.signal.aborted || !data?.found) return;
+          if (preloadedLyricsRef.current.size >= 20) {
+            const oldest = preloadedLyricsRef.current.keys().next().value;
+            if (oldest) preloadedLyricsRef.current.delete(oldest);
+          }
+          preloadedLyricsRef.current.set(upcoming.id, {
+            data,
+            durationSec: Math.round(upcoming.durationSec),
+          });
+        })
+        .catch(() => {});
+      return () => controller.abort();
+    }
+  }, [currentTrack?.id, currentIndex, queue, repeatMode, customLyricsMap, appearance.lowDataMode, resolveSpotifyToYouTubeIfNeeded]);
+
   // Auto-fetch duration-matched synced lyrics whenever the active track or its real YouTube duration updates
   useEffect(() => {
     if (!currentTrack) {
       setLyricsAutoStatus('idle');
+      setLyricsCandidates([]);
+      setActiveLyricsProvider(null);
       return;
     }
+
+    const storedCands = lyricsCandidatesByTrackRef.current.get(currentTrack.id);
+    if (storedCands) {
+      setLyricsCandidates(storedCands.candidates);
+      setActiveLyricsProvider(storedCands.activeProvider);
+    } else {
+      setLyricsCandidates([]);
+      setActiveLyricsProvider(null);
+    }
+
+    const applyAutoLyricsData = (data: AutoLyricsResponse): boolean => {
+      const cands = Array.isArray(data.candidates) ? data.candidates : [];
+      const activeProv = data.provider || cands[0]?.provider || null;
+      if (cands.length > 0 || activeProv) {
+        lyricsCandidatesByTrackRef.current.set(currentTrack.id, {
+          candidates: cands,
+          activeProvider: activeProv,
+        });
+        setLyricsCandidates(cands);
+        setActiveLyricsProvider(activeProv);
+      }
+
+      if (data.syncedLyrics) {
+        const parsed = parseLrc(data.syncedLyrics);
+        if (parsed.length > 0) {
+          updateTrackLyrics(currentTrack.id, parsed);
+          setLyricsAutoStatus('synced');
+          return true;
+        }
+      }
+      if (data.plainLyrics) {
+        const rawLines = data.plainLyrics.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const stepMs = Math.max(
+          2400,
+          Math.floor((currentTrack.durationSec * 1000) / Math.max(1, rawLines.length)),
+        );
+        updateTrackLyrics(
+          currentTrack.id,
+          rawLines.map((text, idx) => ({
+            timeMs: idx * stepMs,
+            endMs: (idx + 1) * stepMs - 100,
+            text: text.trim(),
+          })),
+        );
+        setLyricsAutoStatus('plain');
+        return true;
+      }
+      return false;
+    };
+
     const existingCount =
       (currentTrack.lyrics?.length ?? 0) > 0
         ? currentTrack.lyrics!.length
@@ -2250,6 +3443,13 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLyricsAutoStatus('synced');
       return;
     }
+
+    const preloaded = preloadedLyricsRef.current.get(currentTrack.id);
+    if (preloaded && Math.abs(preloaded.durationSec - currentTrack.durationSec) <= 6) {
+      preloadedLyricsRef.current.delete(currentTrack.id);
+      if (applyAutoLyricsData(preloaded.data)) return;
+    }
+
     const attemptedDur = autoLyricsAttemptedRef.current.get(currentTrack.id);
     if (attemptedDur !== undefined && Math.abs(attemptedDur - currentTrack.durationSec) <= 4) {
       setLyricsAutoStatus('not_found');
@@ -2265,63 +3465,59 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       artist: currentTrack.artist,
       durationSec: String(Math.round(currentTrack.durationSec)),
     });
+    if (currentTrack.youtubeVideoId) {
+      params.set('videoId', currentTrack.youtubeVideoId);
+    }
 
     fetch(`/api/lyrics/auto?${params.toString()}`, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            found?: boolean;
-            synced?: boolean;
-            syncedLyrics?: string | null;
-            plainLyrics?: string | null;
-          } | null,
-        ) => {
-          if (controller.signal.aborted) return;
-          if (data?.syncedLyrics) {
-            const parsed = parseLrc(data.syncedLyrics);
-            if (parsed.length > 0) {
-              updateTrackLyrics(currentTrack.id, parsed);
-              setLyricsAutoStatus('synced');
-              return;
-            }
-          }
-          if (data?.plainLyrics) {
-            const rawLines = data.plainLyrics.split(/\r?\n/).filter((l) => l.trim().length > 0);
-            const stepMs = Math.max(
-              2400,
-              Math.floor((currentTrack.durationSec * 1000) / Math.max(1, rawLines.length)),
-            );
-            updateTrackLyrics(
-              currentTrack.id,
-              rawLines.map((text, idx) => ({
-                timeMs: idx * stepMs,
-                endMs: (idx + 1) * stepMs - 100,
-                text: text.trim(),
-              })),
-            );
-            setLyricsAutoStatus('plain');
-            return;
-          }
-          setLyricsAutoStatus('not_found');
-        },
-      )
+      .then((data: AutoLyricsResponse | null) => {
+        if (controller.signal.aborted) return;
+        if (data && applyAutoLyricsData(data)) return;
+        setLyricsAutoStatus('not_found');
+      })
       .catch(() => {
         if (!controller.signal.aborted) setLyricsAutoStatus('not_found');
       });
 
     return () => controller.abort();
-  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.durationSec, updateTrackLyrics]);
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.durationSec, currentTrack?.youtubeVideoId, updateTrackLyrics]);
+
+  const [artworkPalette, setArtworkPalette] = useState<ArtworkPalette | null>(null);
+
+  useEffect(() => {
+    if (!appearance.dynamicTheme || !currentTrack?.artworkUrl) {
+      setArtworkPalette(null);
+      return;
+    }
+    const artUrl = currentTrack.artworkUrl;
+    const cached = getCachedArtworkPalette(artUrl);
+    if (cached) {
+      setArtworkPalette(cached);
+      return;
+    }
+    let cancelled = false;
+    void extractArtworkPalette(artUrl, currentTrack.id).then((pal) => {
+      if (!cancelled) setArtworkPalette(pal);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [appearance.dynamicTheme, currentTrack?.id, currentTrack?.artworkUrl]);
 
   const activeAccentColor = useMemo(() => {
-    if (appearance.dynamicTheme && currentTrack) return currentTrack.accentColor;
+    if (appearance.dynamicTheme && currentTrack) {
+      return artworkPalette?.primary || currentTrack.accentColor;
+    }
     return '#22d3ee';
-  }, [appearance.dynamicTheme, currentTrack]);
+  }, [appearance.dynamicTheme, currentTrack, artworkPalette]);
 
   const activeSecondaryColor = useMemo(() => {
-    if (appearance.dynamicTheme && currentTrack) return currentTrack.secondaryColor;
+    if (appearance.dynamicTheme && currentTrack) {
+      return artworkPalette?.secondary || currentTrack.secondaryColor;
+    }
     return '#38bdf8';
-  }, [appearance.dynamicTheme, currentTrack]);
+  }, [appearance.dynamicTheme, currentTrack, artworkPalette]);
 
   useEffect(() => {
     document.documentElement.style.setProperty('--yuma-accent', activeAccentColor);
@@ -2346,6 +3542,9 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLyricsPanelOpen,
     toggleLyricsPanel,
     lyricsAutoStatus,
+    lyricsCandidates,
+    activeLyricsProvider,
+    selectLyricsCandidate,
     effectiveLyricsOffsetMs,
     setCurrentTrackLyricsOffset,
     nudgeCurrentTrackLyricsOffset,
@@ -2371,6 +3570,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     playlists,
     likedTrackIds,
     downloadedTrackIds,
+    downloadingTrackIds,
     blockedArtists,
     history,
     scrobbles,
@@ -2381,6 +3581,23 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     clearScrobbles,
     exportScrobblesCsv,
     addLocalFiles,
+    localFolders,
+    localScanning,
+    importLocalFolders,
+    importDesktopLocalFiles,
+    rescanLocalFolders,
+    removeLocalFolder,
+    losslessProviders,
+    refreshLosslessProviders,
+    configureLosslessProvider,
+    reorderLosslessProviders,
+    testLosslessProvider,
+    clearLosslessProviderCredentials,
+    downloadTasks,
+    downloadDir,
+    cancelDownload,
+    retryDownload,
+    selectDownloadDir,
     toggleLike,
     toggleDownload,
     blockArtist,
@@ -2404,6 +3621,13 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     shuffle,
     repeatMode,
     sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
+    upcomingTrack,
+    activePlaybackEngine,
+    audioCapabilities,
+    reportActiveAudioEngine,
+    reportTabCaptureActive,
+    adoptPreloadedNextTrack,
     externalSeekRequest,
     syncExternalPosition,
     syncExternalDuration,
@@ -2428,6 +3652,7 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     moveQueueItem,
     clearQueue,
     setSleepTimerMinutes,
+    setSleepTimerEndOfTrack,
     audioLab,
     updateAudioLab,
     applyEqPreset,

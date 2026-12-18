@@ -420,17 +420,14 @@ h1, h2, h3, h4, .font-display {
   }
 }
 
-.animate-view-enter {
-  animation: view-glide-in 520ms var(--cy-ease) backwards;
+.animate-view-enter,
+.animate-card-enter,
+.animate-fade-up,
+.stagger > * {
+  animation: none;
 }
 .animate-panel-enter {
   animation: panel-glide-in 460ms var(--cy-ease) backwards;
-}
-.animate-card-enter {
-  animation: card-spring-rise 620ms var(--cy-spring) backwards;
-}
-.animate-fade-up {
-  animation: fade-up 520ms var(--cy-ease) backwards;
 }
 .animate-modal-enter {
   animation: modal-glide-in 380ms var(--cy-spring) both;
@@ -443,12 +440,6 @@ h1, h2, h3, h4, .font-display {
 }
 .animate-artwork-breathe {
   animation: artwork-breathe 6s ease-in-out infinite;
-}
-
-/* Staggered children: set --i on each child */
-.stagger > * {
-  animation: card-spring-rise 620ms var(--cy-spring) backwards;
-  animation-delay: calc(var(--i, 0) * 45ms);
 }
 
 /* Full player sheet */
@@ -696,6 +687,27 @@ input[type="range"].yuma-slider::-webkit-slider-thumb {
 input[type="range"].yuma-slider:hover::-webkit-slider-thumb {
   transform: scale(1.15);
   box-shadow: 0 0 0 4px rgba(34, 227, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+html[data-platform="android"] .liquid-glass,
+html[data-platform="android"] .liquid-glass-subtle,
+html[data-platform="android"] .liquid-glass-dock {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-platform="android"] .liquid-glass {
+  background: rgba(16, 18, 26, 0.94);
+}
+html[data-platform="android"] .liquid-glass-subtle {
+  background: rgba(255, 255, 255, 0.06);
+}
+html[data-platform="android"] .liquid-glass-dock {
+  background: rgba(11, 13, 20, 0.96);
+}
+html[data-platform="android"] .animate-liquid-a,
+html[data-platform="android"] .animate-liquid-b,
+html[data-platform="android"] .animate-liquid-c {
+  animation: none !important;
 }
 
 /* ---------- Reduced motion ---------- */

@@ -10,6 +10,32 @@ export interface MatchCandidate {
   artist: string;
   album?: string;
   durationSec: number;
+  channelName?: string;
+  isTopic?: boolean;
+  musicVideoType?: string;
+  isVideoResult?: boolean;
+}
+
+export function isOfficialMusicVideoTitle(title: string): boolean {
+  if (!title) return false;
+  if (
+    /\b(official\s*(?:music\s*|hd\s*|4k\s*|animated\s*)?video|music\s*video|\bofficial\s*m\/?v\b|\bm\/?v\b|official\s*visualizer|video\s*clip)\b/i.test(
+      title,
+    )
+  ) {
+    return true;
+  }
+  return /[([][^)\]]*(?:official\s*video|music\s*video|\bvideo\b)[^)\]]*[)\]]/i.test(title);
+}
+
+export function isTopicAudioTrack(
+  candidate: Pick<MatchCandidate, 'musicVideoType' | 'isTopic' | 'channelName' | 'artist'>,
+): boolean {
+  if (candidate.musicVideoType === 'MUSIC_VIDEO_TYPE_ATV') return true;
+  if (candidate.isTopic) return true;
+  if (candidate.channelName && /\s*-\s*topic$/i.test(candidate.channelName)) return true;
+  if (candidate.artist && /\s*-\s*topic$/i.test(candidate.artist)) return true;
+  return false;
 }
 
 export interface MatchTarget {
@@ -204,11 +230,32 @@ export function scoreCandidate<T extends MatchCandidate>(
     reasons.push(`duration diff ${diff}s`);
   }
 
-  // Penalise music videos (skits / intros) relative to audio uploads
-  const isVideo = /\b(official\s*(music\s*)?video|music video|\bmv\b)/i.test(candidate.title);
-  const videoPenalty = isVideo ? 15 : 0;
+  // Penalise music videos (skits / intros) strongly and reward Topic / ATV audio uploads with clean song titles
+  const targetWantsVideo = /\b(music\s*video|official\s*video|\bm\/?v\b)\b/i.test(target.title);
+  const isTopic = isTopicAudioTrack(candidate);
+  const isOmv =
+    candidate.musicVideoType === 'MUSIC_VIDEO_TYPE_OMV' ||
+    Boolean(candidate.isVideoResult) ||
+    isOfficialMusicVideoTitle(candidate.title);
+  const hasCleanSongTitle =
+    !artistInTitle &&
+    !isOfficialMusicVideoTitle(candidate.title) &&
+    !/\b(lyric\s*video|visualizer|official\s*audio)\b/i.test(candidate.title);
 
-  const score = Math.round(titleSim * 100) + artistScore + durationScore - videoPenalty - position * 2;
+  const topicBonus = isTopic ? 55 : 0;
+  const cleanTitleBonus = isTopic && hasCleanSongTitle ? 15 : hasCleanSongTitle ? 8 : 0;
+  const videoPenalty =
+    !targetWantsVideo && isOmv
+      ? 80
+      : !targetWantsVideo && /\b(lyric\s*video|visualizer)\b/i.test(candidate.title)
+        ? 18
+        : 0;
+
+  if (topicBonus > 0) reasons.push(`topic +${topicBonus}`);
+  if (cleanTitleBonus > 0) reasons.push(`clean +${cleanTitleBonus}`);
+  if (videoPenalty > 0) reasons.push(`video -${videoPenalty}`);
+
+  const score = Math.round(titleSim * 100) + artistScore + durationScore + topicBonus + cleanTitleBonus - videoPenalty - position * 2;
   return { candidate, score, reasons };
 }
 
@@ -216,10 +263,20 @@ export function pickBestMatch<T extends MatchCandidate>(
   target: MatchTarget,
   pool: T[],
 ): ScoredCandidate<T> | null {
-  let best: ScoredCandidate<T> | null = null;
+  const targetWantsVideo = /\b(music\s*video|official\s*video|\bm\/?v\b)\b/i.test(target.title);
+  let bestClean: ScoredCandidate<T> | null = null;
+  let bestAny: ScoredCandidate<T> | null = null;
   pool.forEach((c, i) => {
     const scored = scoreCandidate(target, c, i);
-    if (scored && (!best || scored.score > best.score)) best = scored;
+    if (!scored) return;
+    if (!bestAny || scored.score > bestAny.score) bestAny = scored;
+    const isOmv =
+      c.musicVideoType === 'MUSIC_VIDEO_TYPE_OMV' ||
+      Boolean(c.isVideoResult) ||
+      isOfficialMusicVideoTitle(c.title);
+    if (targetWantsVideo || !isOmv) {
+      if (!bestClean || scored.score > bestClean.score) bestClean = scored;
+    }
   });
-  return best;
+  return bestClean ?? bestAny;
 }

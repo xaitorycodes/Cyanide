@@ -1,5 +1,5 @@
 import type { OAuthWindowResult } from '../types/music';
-import { isNativeApp, openNativeAuth } from '../platform/native';
+import { isNativeApp, openNativeProviderOAuth } from '../platform/native';
 
 type Provider = 'google' | 'spotify';
 
@@ -21,14 +21,11 @@ export async function runOAuthPopup(provider: Provider, url: string): Promise<OA
   }
 
   if (isNativeApp()) {
-    // Android: sign in through the system browser, then poll the on-device server
-    const outcome = await openNativeAuth(url, async () => {
-      const res = await fetch('/api/auth/status');
-      if (!res.ok) return false;
-      const data = (await res.json()) as Record<string, { connected?: boolean } | undefined>;
-      return Boolean(data[provider]?.connected);
-    });
-    return outcome === 'success' ? { type: 'success', provider } : { type: 'closed', provider };
+    // Android: sign in via Chrome Custom Tabs and exchange via cyanide://oauth/<provider> deep link
+    const res = await openNativeProviderOAuth(provider, url);
+    if (res.outcome === 'success') return { type: 'success', provider };
+    if (res.outcome === 'error') return { type: 'error', provider, error: res.error };
+    return { type: 'closed', provider };
   }
 
   return runBrowserPopup(provider, url);
