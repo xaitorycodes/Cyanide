@@ -8,7 +8,7 @@ const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 5000;
 
-export type OAuthProvider = 'google' | 'spotify';
+export type OAuthProvider = 'google' | 'spotify' | 'lastfm';
 
 interface PendingStateEntry {
   provider: OAuthProvider;
@@ -166,6 +166,13 @@ export function getGoogleRedirectUri(useCloudProxy = false): string {
   return getRedirectUri('/auth/google/callback');
 }
 
+export function getLastFmRedirectUri(useCloudProxy = false): string {
+  const configured = process.env['LASTFM_REDIRECT_URI']?.trim();
+  if (configured) return normalizeRedirectUri(configured, '/auth/lastfm/callback');
+  if (useCloudProxy) return `${getCloudApiUrl()}/auth/lastfm/callback`;
+  return getRedirectUri('/auth/lastfm/callback');
+}
+
 export function getCookieOptions(path: string, maxAgeMs?: number) {
   const https = isHttpsAppUrl();
   return {
@@ -288,18 +295,21 @@ export function getProviderSession(
 
 export function exportProviderSessions(
   sessionIdRaw: string | undefined,
-): { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord } {
+): { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord; lastfm?: ProviderTokenRecord } {
   hydrateSessionsFromDisk();
   const sessionId = effectiveSid(sessionIdRaw);
   if (!sessionId) return {};
   const entry = sessions.get(sessionId);
   if (!entry || entry.expiresAt <= Date.now()) return {};
-  const out: { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord } = {};
+  const out: { google?: ProviderTokenRecord; spotify?: ProviderTokenRecord; lastfm?: ProviderTokenRecord } = {};
   if (entry.providers.google?.accessToken) {
     out.google = { ...entry.providers.google };
   }
   if (entry.providers.spotify?.accessToken) {
     out.spotify = { ...entry.providers.spotify };
+  }
+  if (entry.providers.lastfm?.accessToken) {
+    out.lastfm = { ...entry.providers.lastfm };
   }
   return out;
 }
@@ -355,9 +365,10 @@ export function renderOAuthCallbackHtml(
     ? { type: 'OAUTH_AUTH_SUCCESS', provider }
     : { type: 'OAUTH_AUTH_ERROR', provider, error: errorMessage || 'Authentication failed' };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const label = provider === 'google' ? 'Google / YouTube' : provider === 'spotify' ? 'Spotify' : 'Last.fm';
   const statusText = success
-    ? `Connected ${provider === 'google' ? 'Google / YouTube' : 'Spotify'} to Cyanide. This window will close automatically.`
-    : `Could not connect ${provider === 'google' ? 'Google / YouTube' : 'Spotify'}. You can close this window and try again.`;
+    ? `Connected ${label} to Cyanide. This window will close automatically.`
+    : `Could not connect ${label}. You can close this window and try again.`;
 
   return `<!doctype html>
 <html>

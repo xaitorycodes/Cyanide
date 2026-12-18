@@ -142,6 +142,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   skipSilence: false,
   aiContentFilterEnabled: false,
   autoScrobbleEnabled: true,
+  lastfmScrobbleEnabled: true,
   discordRpcEnabled: true,
   discordPresenceEnabled: true,
   discordStatusDisplay: 'artist',
@@ -156,6 +157,7 @@ const DEFAULT_INTEGRATIONS: IntegrationsStatus = {
   gemini: false,
   spotify: false,
   audd: false,
+  lastfm: false,
   discord: false,
   listenbrainz: false,
   googleOAuth: false,
@@ -229,9 +231,14 @@ interface YumaContextValue {
   connectedAccounts: {
     google: ConnectedAccountProfile | null;
     spotify: ConnectedAccountProfile | null;
+    lastfm: ConnectedAccountProfile | null;
   };
-  refreshConnectedAccounts: () => Promise<{ google: ConnectedAccountProfile | null; spotify: ConnectedAccountProfile | null } | null>;
-  disconnectAccount: (provider: 'google' | 'spotify') => Promise<void>;
+  refreshConnectedAccounts: () => Promise<{
+    google: ConnectedAccountProfile | null;
+    spotify: ConnectedAccountProfile | null;
+    lastfm: ConnectedAccountProfile | null;
+  } | null>;
+  disconnectAccount: (provider: 'google' | 'spotify' | 'lastfm') => Promise<void>;
   syncPlaylistsFromProvider: (provider: 'google' | 'spotify') => Promise<{ ok: boolean; count: number; error?: string }>;
   importPlaylistFromUrl: (url: string) => Promise<{ ok: boolean; playlistName?: string; trackCount?: number; error?: string }>;
   discordStatus: DiscordDesktopStatus | null;
@@ -395,7 +402,8 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [connectedAccounts, setConnectedAccounts] = useState<{
     google: ConnectedAccountProfile | null;
     spotify: ConnectedAccountProfile | null;
-  }>({ google: null, spotify: null });
+    lastfm: ConnectedAccountProfile | null;
+  }>({ google: null, spotify: null, lastfm: null });
   const [discordStatus, setDiscordStatus] = useState<DiscordDesktopStatus | null>(null);
 
   const [customLyricsMap, setCustomLyricsMap] = useState<Record<string, LyricsLine[]>>(() =>
@@ -638,10 +646,12 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const data = (await res.json()) as {
         google?: ConnectedAccountProfile;
         spotify?: ConnectedAccountProfile;
+        lastfm?: ConnectedAccountProfile;
       };
       const next = {
         google: data.google?.connected ? data.google : null,
         spotify: data.spotify?.connected ? data.spotify : null,
+        lastfm: data.lastfm?.connected ? data.lastfm : null,
       };
       setConnectedAccounts(next);
       return next;
@@ -651,12 +661,13 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const disconnectAccount = useCallback(
-    async (provider: 'google' | 'spotify') => {
+    async (provider: 'google' | 'spotify' | 'lastfm') => {
       try {
         await fetch(`/api/auth/${provider}/logout`, { method: 'POST' });
         await refreshConnectedAccounts();
         window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider, action: 'disconnected' } }));
-        showToast(`Disconnected ${provider === 'google' ? 'Google / YouTube' : 'Spotify'}`);
+        const label = provider === 'google' ? 'Google / YouTube' : provider === 'spotify' ? 'Spotify' : 'Last.fm';
+        showToast(`Disconnected ${label}`);
       } catch {
         showToast('Failed to disconnect account');
       }
@@ -914,15 +925,32 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }).catch(() => {});
       }
 
+      const lastfmManual = mode === 'manual' && Boolean(connectedAccounts.lastfm?.connected) && appearance.lastfmScrobbleEnabled !== false;
+      if (lastfmManual) {
+        void fetch('/api/lastfm/scrobble', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            artist: track.artist,
+            track: track.title,
+            album: track.album,
+            durationSec: track.durationSec,
+            timestamp: Math.floor(Date.now() / 1000),
+          }),
+        }).catch(() => {});
+      }
+
       if (mode === 'manual') {
-        showToast(
-          integrationsStatus.listenbrainz
-            ? `Scrobbled "${track.title}" to Cyanide & ListenBrainz`
-            : `Scrobbled "${track.title}" to Cyanide Scrobbler`,
-        );
+        const targets = [
+          'Cyanide',
+          ...(integrationsStatus.listenbrainz ? ['ListenBrainz'] : []),
+          ...(lastfmManual ? ['Last.fm'] : []),
+        ];
+        showToast(`Scrobbled "${track.title}" to ${targets.join(' & ')}`);
       }
     },
-    [integrationsStatus.listenbrainz, showToast],
+    [integrationsStatus.listenbrainz, connectedAccounts.lastfm?.connected, appearance.lastfmScrobbleEnabled, showToast],
   );
 
   const clearScrobbles = useCallback(() => {
@@ -3211,11 +3239,11 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearTimeout(timer);
   }, [hasLocalBackend, likedTrackIds, playlists, history, scrobbles, searchHistory, appearance, audioLab, exportCloudState]);
 
-  // Android: complete pending Google/Spotify OAuth if the OS recreated WebView on deep-link return
+  // Android: complete pending Google/Spotify/Last.fm OAuth if the OS recreated WebView on deep-link return
   useEffect(() => {
     if (!isNativeApp()) return;
     const pending = consumePendingNativeProviderOAuth();
-    if (!pending || pending.error || !pending.code) return;
+    if (!pending || pending.error || (!pending.code && !pending.token)) return;
     let cancelled = false;
     (async () => {
       try {
@@ -3224,12 +3252,14 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: pending.code, state: pending.state ?? '' }),
+          body: JSON.stringify({ code: pending.code, token: pending.token, state: pending.state ?? '' }),
         });
         if (!res.ok || cancelled) return;
         await refreshConnectedAccounts();
         window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider: pending.provider, action: 'connected' } }));
-        await syncPlaylistsFromProvider(pending.provider);
+        if (pending.provider === 'google' || pending.provider === 'spotify') {
+          await syncPlaylistsFromProvider(pending.provider);
+        }
       } catch {
         // ignore cold-start exchange failure; user can retry in Settings
       }
@@ -3238,6 +3268,73 @@ export const YumaProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
     };
   }, [refreshConnectedAccounts, syncPlaylistsFromProvider]);
+
+  // Automatic Last.fm / .fmbot Now Playing & Scrobble pipeline (requires signed-in Last.fm + enabled toggle)
+  const lastfmSessionRef = useRef<{
+    trackId: string;
+    startedAtSec: number;
+    nowPlayingSent: boolean;
+    scrobbled: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const enabled = Boolean(connectedAccounts.lastfm?.connected) && appearance.lastfmScrobbleEnabled !== false;
+    if (!currentTrack || !enabled) {
+      if (!currentTrack) lastfmSessionRef.current = null;
+      return;
+    }
+
+    if (!lastfmSessionRef.current || lastfmSessionRef.current.trackId !== currentTrack.id) {
+      lastfmSessionRef.current = {
+        trackId: currentTrack.id,
+        startedAtSec: Math.floor(Date.now() / 1000),
+        nowPlayingSent: false,
+        scrobbled: false,
+      };
+    }
+
+    if (!isPlaying) return;
+
+    const sess = lastfmSessionRef.current;
+    if (!sess.nowPlayingSent) {
+      sess.nowPlayingSent = true;
+      void fetch('/api/lastfm/now-playing', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          artist: currentTrack.artist,
+          track: currentTrack.title,
+          album: currentTrack.album,
+          durationSec: currentTrack.durationSec,
+        }),
+      }).catch(() => {});
+    }
+
+    const dur = Number(currentTrack.durationSec) || 0;
+    const threshold = Math.min(240, Math.max(30, dur * 0.5));
+    if (!sess.scrobbled && dur >= 30 && positionSec >= threshold) {
+      sess.scrobbled = true;
+      void fetch('/api/lastfm/scrobble', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          artist: currentTrack.artist,
+          track: currentTrack.title,
+          album: currentTrack.album,
+          durationSec: dur,
+          timestamp: sess.startedAtSec,
+        }),
+      }).catch(() => {});
+    }
+  }, [
+    connectedAccounts.lastfm?.connected,
+    appearance.lastfmScrobbleEnabled,
+    currentTrack,
+    isPlaying,
+    positionSec,
+  ]);
 
   useEffect(() => {
     nativeHandlersRef.current = {

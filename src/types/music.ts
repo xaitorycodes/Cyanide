@@ -209,6 +209,7 @@ export interface AppearanceSettings {
   skipSilence: boolean;
   aiContentFilterEnabled: boolean;
   autoScrobbleEnabled: boolean;
+  lastfmScrobbleEnabled?: boolean;
   discordRpcEnabled: boolean;
   discordPresenceEnabled: boolean;
   discordStatusDisplay?: DiscordStatusDisplayMode;
@@ -227,6 +228,7 @@ export interface IntegrationsStatus {
   /** Spotify rejects this app's API calls (developer account has no Premium) */
   spotifyBlocked?: boolean;
   audd?: boolean;
+  lastfm?: boolean;
   discord: boolean;
   listenbrainz: boolean;
   yumaScrobbler: boolean;
@@ -392,7 +394,7 @@ export interface YumaDesktopBridge {
   onDesktopFft?: (callback: (bins: number[]) => void) => () => void;
   setMiniMode?: (enabled: boolean) => void;
   onMiniModeChanged?: (callback: (enabled: boolean) => void) => () => void;
-  startOAuth?: (provider: 'google' | 'spotify' | 'discord', url: string) => Promise<OAuthWindowResult>;
+  startOAuth?: (provider: 'google' | 'spotify' | 'lastfm' | 'discord', url: string) => Promise<OAuthWindowResult>;
   checkForUpdates?: () => Promise<AppUpdateState>;
   getUpdateState?: () => Promise<AppUpdateState>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
@@ -416,7 +418,7 @@ export interface AppUpdateState {
 
 export interface OAuthWindowResult {
   type: 'success' | 'error' | 'closed';
-  provider?: 'google' | 'spotify' | 'discord';
+  provider?: 'google' | 'spotify' | 'lastfm' | 'discord';
   token?: string;
   refreshToken?: string;
   error?: string;

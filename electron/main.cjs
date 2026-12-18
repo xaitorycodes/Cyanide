@@ -134,6 +134,20 @@ async function createWindow() {
     // ignore if webRequest already attached
   }
 
+  try {
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+      const originUrl = webContents?.getURL() || '';
+      const isLoopback = originUrl.startsWith('http://127.0.0.1:') || originUrl.startsWith('http://localhost:');
+      if (isLoopback && (permission === 'media' || permission === 'clipboard-read' || permission === 'clipboard-sanitized-write')) {
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
+  } catch {
+    // ignore if permission handler cannot be set
+  }
+
   const iconIco = path.join(__dirname, '..', 'public', 'cyanide-icon.ico');
   const iconPng = path.join(__dirname, '..', 'public', 'cyanide-icon.png');
   const winIcon = IS_MAC ? iconPng : fs.existsSync(iconIco) ? iconIco : iconPng;
@@ -390,7 +404,9 @@ function openOAuthWindow(provider, url) {
           ? 'Sign in with Discord'
           : provider === 'google'
             ? 'Sign in with Google'
-            : 'Sign in with Spotify',
+            : provider === 'lastfm'
+              ? 'Sign in with Last.fm'
+              : 'Sign in with Spotify',
       backgroundColor: '#0b0b0f',
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
@@ -402,7 +418,7 @@ function openOAuthWindow(provider, url) {
         const u = new URL(target);
         return (
           (u.hostname === '127.0.0.1' || u.hostname === 'localhost') &&
-          (/^\/auth\/(google|spotify)\/callback\/?$/.test(u.pathname) || u.pathname === '/social/callback')
+          (/^\/auth\/(google|spotify|lastfm)\/callback\/?$/.test(u.pathname) || u.pathname === '/social/callback')
         );
       } catch {
         return false;
@@ -703,15 +719,19 @@ async function downloadAndInstallUpdate() {
     const provider =
       payload?.provider === 'spotify'
         ? 'spotify'
-        : payload?.provider === 'discord'
-          ? 'discord'
-          : 'google';
+        : payload?.provider === 'lastfm'
+          ? 'lastfm'
+          : payload?.provider === 'discord'
+            ? 'discord'
+            : 'google';
     const url = typeof payload?.url === 'string' ? payload.url : '';
     try {
       const host = new URL(url).hostname;
       if (
         host !== 'accounts.google.com' &&
         host !== 'accounts.spotify.com' &&
+        host !== 'www.last.fm' &&
+        host !== 'last.fm' &&
         host !== 'discord.com' &&
         host !== 'f00lish.xyz'
       ) {

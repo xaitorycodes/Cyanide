@@ -253,8 +253,9 @@ export function consumePendingNativeDiscordAuth(): NativeOAuthResult | null {
 }
 
 export interface NativeProviderOAuthPayload {
-  provider: 'google' | 'spotify';
+  provider: 'google' | 'spotify' | 'lastfm';
   code?: string | null;
+  token?: string | null;
   state?: string | null;
   error?: string | null;
 }
@@ -265,10 +266,11 @@ export function consumePendingNativeProviderOAuth(): NativeProviderOAuthPayload 
     const raw = getAndroidBridge()?.consumePendingProviderOAuth?.();
     if (!raw) return null;
     const detail = JSON.parse(raw) as Partial<NativeProviderOAuthPayload>;
-    if (detail?.provider === 'google' || detail?.provider === 'spotify') {
+    if (detail?.provider === 'google' || detail?.provider === 'spotify' || detail?.provider === 'lastfm') {
       return {
         provider: detail.provider,
         code: detail.code ?? null,
+        token: detail.token ?? null,
         state: detail.state ?? null,
         error: detail.error ?? null,
       };
@@ -280,11 +282,11 @@ export function consumePendingNativeProviderOAuth(): NativeProviderOAuthPayload 
 }
 
 /**
- * Opens Google/Spotify sign-in in Chrome Custom Tabs on Android and completes the
- * code exchange cleanly as soon as the `cyanide://oauth/<provider>` deep link wakes Cyanide.
+ * Opens Google/Spotify/Last.fm sign-in in Chrome Custom Tabs on Android and completes the
+ * code/token exchange cleanly as soon as the `cyanide://oauth/<provider>` deep link wakes Cyanide.
  */
 export async function openNativeProviderOAuth(
-  provider: 'google' | 'spotify',
+  provider: 'google' | 'spotify' | 'lastfm',
   url: string,
 ): Promise<{ outcome: 'success' | 'error' | 'closed'; error?: string }> {
   await waitForLocalServer();
@@ -320,7 +322,7 @@ export async function openNativeProviderOAuth(
         finish({ outcome: 'error', error: detail.error });
         return;
       }
-      if (!detail.code) {
+      if (!detail.code && !detail.token) {
         finish({ outcome: 'closed' });
         return;
       }
@@ -330,7 +332,7 @@ export async function openNativeProviderOAuth(
           method: 'POST',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: detail.code, state: detail.state ?? '' }),
+          body: JSON.stringify({ code: detail.code, token: detail.token, state: detail.state ?? '' }),
         });
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         if (res.ok) {

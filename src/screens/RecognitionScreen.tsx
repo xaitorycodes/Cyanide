@@ -341,7 +341,6 @@ export const RecognitionScreen: React.FC = () => {
         </h1>
         <p className="text-sm text-white/60 mt-2">
           Sample nearby audio with your microphone
-          {!auddReady && ' · Acoustic matching requires server AUDD_API_KEY'}
         </p>
       </header>
 
@@ -350,8 +349,7 @@ export const RecognitionScreen: React.FC = () => {
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             <Info className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
             <p>
-              Real acoustic fingerprinting is disabled because no <code className="text-cyan-200">AUDD_API_KEY</code> is
-              configured on the server. Cyanide will never guess or fabricate fake song matches.
+              Song identification is currently unavailable on the server. You can still search by lyrics or title.
             </p>
           </div>
           <button

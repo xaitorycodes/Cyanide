@@ -693,14 +693,16 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cloudData = (await cloudRes.json()) as {
         google?: SyncedLinkedAccountRecord | null;
         spotify?: SyncedLinkedAccountRecord | null;
+        lastfm?: SyncedLinkedAccountRecord | null;
       };
       const localData = (await localRes.json()) as {
         google?: SyncedLinkedAccountRecord | null;
         spotify?: SyncedLinkedAccountRecord | null;
+        lastfm?: SyncedLinkedAccountRecord | null;
       };
 
       const toRestore: Record<string, SyncedLinkedAccountRecord> = {};
-      for (const provider of ['google', 'spotify'] as const) {
+      for (const provider of ['google', 'spotify', 'lastfm'] as const) {
         const l = localData?.[provider];
         const c = cloudData?.[provider];
         if (shouldRestoreLinkedAccount(l, c) && c) {
@@ -719,7 +721,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      for (const provider of ['google', 'spotify'] as const) {
+      for (const provider of ['google', 'spotify', 'lastfm'] as const) {
         const l = localData?.[provider];
         const c = cloudData?.[provider];
         if (shouldUploadLinkedAccount(l, c) && l) {
@@ -861,7 +863,7 @@ export const SocialProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     if (!me?.id) return;
     const onLinkedChange = async (ev: Event) => {
-      const detail = (ev as CustomEvent<{ provider?: 'google' | 'spotify'; action?: 'connected' | 'disconnected' }>).detail;
+      const detail = (ev as CustomEvent<{ provider?: 'google' | 'spotify' | 'lastfm'; action?: 'connected' | 'disconnected' }>).detail;
       if (!detail?.provider) return;
       if (detail.action === 'disconnected') {
         await apiFetch(`/me/linked-accounts/${detail.provider}`, { method: 'DELETE' }).catch(() => {});

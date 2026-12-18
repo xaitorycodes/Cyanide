@@ -764,9 +764,10 @@ public class MainActivity extends BridgeActivity {
             }
             dispatchNativeOAuthResult(token, refresh, error, false);
         } else if ("cyanide".equals(scheme) && "oauth".equals(host)) {
-            String provider = path.startsWith("/google") ? "google" : path.startsWith("/spotify") ? "spotify" : "";
+            String provider = path.startsWith("/google") ? "google" : path.startsWith("/spotify") ? "spotify" : path.startsWith("/lastfm") ? "lastfm" : "";
             if (!provider.isEmpty()) {
                 String code = data.getQueryParameter("code");
+                String token = data.getQueryParameter("token");
                 String state = data.getQueryParameter("state");
                 String error = data.getQueryParameter("error");
                 intent.setData(null);
@@ -774,6 +775,7 @@ public class MainActivity extends BridgeActivity {
                     JSONObject detail = new JSONObject();
                     detail.put("provider", provider);
                     detail.put("code", code != null ? code : JSONObject.NULL);
+                    detail.put("token", token != null ? token : JSONObject.NULL);
                     detail.put("state", state != null ? state : JSONObject.NULL);
                     detail.put("error", error != null ? error : JSONObject.NULL);
                     pendingProviderOAuthJson = detail.toString();

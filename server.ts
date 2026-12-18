@@ -18,6 +18,7 @@ import {
   getCloudApiUrl,
   getCookieOptions,
   getGoogleRedirectUri,
+  getLastFmRedirectUri,
   getProviderSession,
   getRedirectUri,
   getSpotifyRedirectUri,
@@ -49,6 +50,12 @@ import { translateLyricsFree } from './server/lyricsTranslator.ts';
 import { describeSpotifyError, describeYouTubeError, getFreshAccessToken } from './server/providerApi.ts';
 import { attachLosslessRoutes } from './server/lossless/routes.ts';
 import { selectDirectAudioFormat } from './server/streamQuality.ts';
+import {
+  sanitizeLastFmAlbum,
+  sanitizeLastFmArtist,
+  sanitizeLastFmTrack,
+  signLastFmParams,
+} from './server/lastfm.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +85,9 @@ interface CloudPublicConfig {
   spotifyClientId?: string;
   googleClientId?: string;
   discordClientId?: string;
+  auddConfigured?: boolean;
+  lastfmConfigured?: boolean;
+  lastfmApiKey?: string;
 }
 let cloudConfigCache: { data: CloudPublicConfig; fetchedAt: number } | null = null;
 async function getCloudPublicConfig(force = false): Promise<CloudPublicConfig> {
@@ -209,7 +219,10 @@ async function startServer() {
       spotify: hasSpotify,
       spotifyOAuth: hasSpotify,
       spotifyBlocked: hasSpotify ? await isSpotifyWebApiBlocked() : false,
-      audd: Boolean(process.env.AUDD_API_KEY?.trim()),
+      audd: Boolean(process.env.AUDD_API_KEY?.trim()) || Boolean(cloudCfg.auddConfigured),
+      lastfm:
+        Boolean(process.env.LASTFM_API_KEY?.trim() && process.env.LASTFM_SHARED_SECRET?.trim()) ||
+        Boolean(cloudCfg.lastfmConfigured),
       googleOAuth: hasGoogle,
       discord: Boolean(process.env.DISCORD_CLIENT_ID?.trim()) || Boolean(cloudCfg.discordClientId),
       listenbrainz: Boolean(process.env.LISTENBRAINZ_TOKEN?.trim()),
@@ -225,17 +238,8 @@ async function startServer() {
     });
   });
 
-  // 1b. Acoustic song recognition via AudD (optional server API key; never fabricates matches)
+  // 1b. Acoustic song recognition via AudD (local AUDD_API_KEY or f00lish.xyz Worker proxy)
   app.post('/api/recognize', async (req: Request, res: Response) => {
-    const apiKey = process.env.AUDD_API_KEY?.trim();
-    if (!apiKey) {
-      res.status(501).json({
-        configured: false,
-        error: 'Acoustic song recognition requires an AUDD_API_KEY on the server.',
-      });
-      return;
-    }
-
     const body = req.body as { audioBase64?: unknown };
     const raw = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
     const base64 = raw.includes(',') ? raw.split(',')[1] || '' : raw;
@@ -246,6 +250,23 @@ async function startServer() {
     // ~2.5 MB decoded cap (~3.4 MB base64)
     if (base64.length > 3_500_000) {
       res.status(413).json({ error: 'Audio clip exceeds 2.5 MB limit.' });
+      return;
+    }
+
+    const apiKey = process.env.AUDD_API_KEY?.trim();
+    if (!apiKey) {
+      try {
+        const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/recognize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ audioBase64: base64 }),
+          signal: AbortSignal.timeout(16_000),
+        });
+        const cloudBody = await cloudRes.json().catch(() => ({}));
+        res.status(cloudRes.status).json(cloudBody);
+      } catch {
+        res.status(502).json({ error: 'Unable to reach acoustic recognition service.' });
+      }
       return;
     }
 
@@ -2491,11 +2512,12 @@ async function startServer() {
     }
   });
 
-  // 6h. Account OAuth (Google / YouTube Playlists & Spotify Liked Songs + Playlists) + Safe Public Playlist URL Importer
+  // 6h. Account OAuth (Google / YouTube Playlists, Spotify & Last.fm / .fmbot) + Safe Public Playlist URL Importer
   app.get('/api/auth/status', async (req: Request, res: Response) => {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const googleSession = getProviderSession(sid, 'google');
     const spotifySession = getProviderSession(sid, 'spotify');
+    const lastfmSession = getProviderSession(sid, 'lastfm');
     const cloudCfg = await getCloudPublicConfig();
 
     res.json({
@@ -2517,8 +2539,73 @@ async function startServer() {
         avatarUrl: spotifySession?.avatarUrl,
         email: spotifySession?.email,
       },
+      lastfm: {
+        connected: Boolean(lastfmSession?.accessToken),
+        configured:
+          Boolean(process.env['LASTFM_API_KEY']?.trim() && process.env['LASTFM_SHARED_SECRET']?.trim()) ||
+          Boolean(cloudCfg.lastfmConfigured),
+        displayName: lastfmSession?.displayName,
+      },
     });
   });
+
+  async function completeLastFmTokenExchange(req: Request, res: Response, token: string) {
+    const localKey = process.env['LASTFM_API_KEY']?.trim() || '';
+    const localSecret = process.env['LASTFM_SHARED_SECRET']?.trim() || '';
+    let sessionKey = '';
+    let username = 'Last.fm User';
+
+    if (localKey && localSecret) {
+      const params: Record<string, string> = {
+        method: 'auth.getSession',
+        api_key: localKey,
+        token,
+      };
+      params.api_sig = signLastFmParams(params, localSecret);
+      params.format = 'json';
+      const lfmRes = await fetch('https://ws.audioscrobbler.com/2.0/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params).toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await lfmRes.json().catch(() => ({}))) as {
+        session?: { key?: string; name?: string };
+        message?: string;
+      };
+      if (!lfmRes.ok || !data.session?.key) {
+        throw new Error(data.message || 'Last.fm authorization failed');
+      }
+      sessionKey = data.session.key;
+      username = data.session.name || 'Last.fm User';
+    } else {
+      const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/lastfm/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await cloudRes.json().catch(() => ({}))) as {
+        sessionKey?: string;
+        username?: string;
+        error?: string;
+      };
+      if (!cloudRes.ok || !data.sessionKey) {
+        throw new Error(data.error || 'Last.fm cloud session exchange failed');
+      }
+      sessionKey = data.sessionKey;
+      username = data.username || 'Last.fm User';
+    }
+
+    const existingSid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const sid = saveProviderSession(existingSid, 'lastfm', {
+      accessToken: sessionKey,
+      tokenExpiresAt: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
+      displayName: username,
+    });
+    res.cookie(SESSION_COOKIE_NAME, sid, getCookieOptions('/', 90 * 24 * 60 * 60 * 1000));
+    return { displayName: username };
+  }
 
   async function completeGoogleCodeExchange(req: Request, res: Response, code: string) {
     const localClientId = process.env['GOOGLE_CLIENT_ID']?.trim() || '';
@@ -2853,11 +2940,12 @@ async function startServer() {
     const body = (req.body || {}) as {
       google?: Partial<ProviderTokenRecord> | null;
       spotify?: Partial<ProviderTokenRecord> | null;
+      lastfm?: Partial<ProviderTokenRecord> | null;
     };
     let sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const restored: Array<'google' | 'spotify'> = [];
+    const restored: Array<'google' | 'spotify' | 'lastfm'> = [];
 
-    for (const provider of ['google', 'spotify'] as const) {
+    for (const provider of ['google', 'spotify', 'lastfm'] as const) {
       const rec = body[provider];
       if (!rec || typeof rec.accessToken !== 'string' || !rec.accessToken.trim()) continue;
       const result = restoreProviderSession(sid, provider, {
@@ -2973,6 +3061,214 @@ async function startServer() {
     const isEmpty = deleteProviderSession(sid, 'spotify');
     if (isEmpty) res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions('/'));
     res.json({ ok: true });
+  });
+
+  // Last.fm / .fmbot OAuth + Now Playing + Scrobble routes
+  app.get('/api/auth/lastfm/url', async (req: Request, res: Response) => {
+    const localKey = process.env['LASTFM_API_KEY']?.trim();
+    const hasLocal = Boolean(localKey && process.env['LASTFM_SHARED_SECRET']?.trim());
+    const cloudCfg = hasLocal ? {} : await getCloudPublicConfig(true);
+    const apiKey = hasLocal ? localKey : cloudCfg.lastfmApiKey;
+
+    if (!apiKey) {
+      res.status(400).json({
+        error: 'Last.fm API keys are not configured yet on local .env or f00lish.xyz Worker.',
+      });
+      return;
+    }
+
+    const isNativeRelay = req.query['native'] === '1';
+    const localCallbackUrl = isNativeRelay ? 'cyanide://oauth/lastfm' : getRedirectUri('/auth/lastfm/callback');
+    const relayBase = getLastFmRedirectUri(!hasLocal || isNativeRelay);
+    const needsRelay = relayBase !== localCallbackUrl;
+    const { state, nonce } = createOAuthState('lastfm', needsRelay ? localCallbackUrl : undefined);
+    res.cookie(STATE_COOKIE_NAME, nonce, getCookieOptions('/', 10 * 60 * 1000));
+
+    const cbUrl = `${relayBase}?state=${encodeURIComponent(state)}`;
+    res.json({ url: `https://www.last.fm/api/auth/?api_key=${encodeURIComponent(apiKey)}&cb=${encodeURIComponent(cbUrl)}` });
+  });
+
+  app.get(['/auth/lastfm/callback', '/auth/lastfm/callback/'], async (req: Request, res: Response) => {
+    const token = typeof req.query['token'] === 'string' ? req.query['token'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, getCookieOptions('/'));
+
+    if (!token || !consumeOAuthState('lastfm', state, stateNonce)) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml('lastfm', false, 'Invalid Last.fm sign-in state'));
+      return;
+    }
+
+    try {
+      await completeLastFmTokenExchange(req, res, token);
+      res.type('html').send(renderOAuthCallbackHtml('lastfm', true));
+    } catch {
+      res.status(500).type('html').send(renderOAuthCallbackHtml('lastfm', false, 'Last.fm session exchange failed'));
+    }
+  });
+
+  app.post('/api/auth/lastfm/exchange', async (req: Request, res: Response) => {
+    if (!isLoopbackRequest(req)) {
+      res.status(403).json({ error: 'Loopback access only' });
+      return;
+    }
+    const body = req.body as { token?: string; code?: string; state?: string } | undefined;
+    const token = typeof body?.token === 'string' ? body.token.trim() : typeof body?.code === 'string' ? body.code.trim() : '';
+    const state = typeof body?.state === 'string' ? body.state.trim() : '';
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+    res.clearCookie(STATE_COOKIE_NAME, getCookieOptions('/'));
+
+    if (!token || !consumeOAuthState('lastfm', state, stateNonce)) {
+      res.status(400).json({ error: 'Invalid or expired Last.fm sign-in state. Please try again.' });
+      return;
+    }
+    try {
+      const result = await completeLastFmTokenExchange(req, res, token);
+      res.json({ ok: true, ...result });
+    } catch {
+      res.status(500).json({ error: 'Last.fm session exchange failed' });
+    }
+  });
+
+  app.post('/api/auth/lastfm/logout', (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const isEmpty = deleteProviderSession(sid, 'lastfm');
+    if (isEmpty) res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions('/'));
+    res.json({ ok: true });
+  });
+
+  app.post('/api/lastfm/now-playing', async (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getProviderSession(sid, 'lastfm');
+    if (!session?.accessToken) {
+      res.status(401).json({ error: 'Sign in with Last.fm to update Now Playing for .fmbot.' });
+      return;
+    }
+    const body = req.body as { artist?: unknown; track?: unknown; album?: unknown; durationSec?: unknown };
+    const artist = sanitizeLastFmArtist(typeof body?.artist === 'string' ? body.artist : '');
+    const track = sanitizeLastFmTrack(typeof body?.track === 'string' ? body.track : '');
+    const album = sanitizeLastFmAlbum(typeof body?.album === 'string' ? body.album : '');
+    const durationSec = typeof body?.durationSec === 'number' && body.durationSec > 0 ? Math.round(body.durationSec) : 0;
+    if (!artist || !track) {
+      res.status(400).json({ error: 'Artist and track title are required.' });
+      return;
+    }
+
+    const localKey = process.env['LASTFM_API_KEY']?.trim();
+    const localSecret = process.env['LASTFM_SHARED_SECRET']?.trim();
+    try {
+      if (localKey && localSecret) {
+        const params: Record<string, string> = {
+          method: 'track.updateNowPlaying',
+          api_key: localKey,
+          sk: session.accessToken,
+          artist,
+          track,
+          ...(album ? { album } : {}),
+          ...(durationSec > 0 ? { duration: String(durationSec) } : {}),
+        };
+        params.api_sig = signLastFmParams(params, localSecret);
+        params.format = 'json';
+        const lfmRes = await fetch('https://ws.audioscrobbler.com/2.0/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(params).toString(),
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = (await lfmRes.json().catch(() => ({}))) as { error?: number; message?: string };
+        if (data.error) {
+          res.status(400).json({ error: data.message || 'Last.fm Now Playing update failed.' });
+          return;
+        }
+        res.json({ ok: true });
+        return;
+      }
+
+      const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/lastfm/now-playing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: session.accessToken, artist, track, album, durationSec }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = await cloudRes.json().catch(() => ({}));
+      res.status(cloudRes.status).json(data);
+    } catch {
+      res.status(502).json({ error: 'Unable to reach Last.fm service.' });
+    }
+  });
+
+  app.post('/api/lastfm/scrobble', async (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getProviderSession(sid, 'lastfm');
+    if (!session?.accessToken) {
+      res.status(401).json({ error: 'Sign in with Last.fm to scrobble to .fmbot.' });
+      return;
+    }
+    const body = req.body as {
+      artist?: unknown;
+      track?: unknown;
+      album?: unknown;
+      durationSec?: unknown;
+      timestamp?: unknown;
+    };
+    const artist = sanitizeLastFmArtist(typeof body?.artist === 'string' ? body.artist : '');
+    const track = sanitizeLastFmTrack(typeof body?.track === 'string' ? body.track : '');
+    const album = sanitizeLastFmAlbum(typeof body?.album === 'string' ? body.album : '');
+    const durationSec = typeof body?.durationSec === 'number' && body.durationSec > 0 ? Math.round(body.durationSec) : 0;
+    const rawTs = typeof body?.timestamp === 'number' && body.timestamp > 0 ? body.timestamp : Date.now();
+    const tsSec = Math.floor(rawTs > 1e12 ? rawTs / 1000 : rawTs);
+    if (!artist || !track) {
+      res.status(400).json({ error: 'Artist and track title are required.' });
+      return;
+    }
+
+    const localKey = process.env['LASTFM_API_KEY']?.trim();
+    const localSecret = process.env['LASTFM_SHARED_SECRET']?.trim();
+    try {
+      if (localKey && localSecret) {
+        const params: Record<string, string> = {
+          method: 'track.scrobble',
+          api_key: localKey,
+          sk: session.accessToken,
+          artist,
+          track,
+          timestamp: String(tsSec),
+          ...(album ? { album } : {}),
+          ...(durationSec > 0 ? { duration: String(durationSec) } : {}),
+        };
+        params.api_sig = signLastFmParams(params, localSecret);
+        params.format = 'json';
+        const lfmRes = await fetch('https://ws.audioscrobbler.com/2.0/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(params).toString(),
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = (await lfmRes.json().catch(() => ({}))) as { error?: number; message?: string };
+        if (data.error) {
+          res.status(400).json({ error: data.message || 'Last.fm scrobble failed.' });
+          return;
+        }
+        res.json({ ok: true });
+        return;
+      }
+
+      const cloudRes = await fetch(`${getCloudApiUrl()}/api/cyanide/lastfm/scrobble`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionKey: session.accessToken, artist, track, album, durationSec, timestamp: tsSec }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = await cloudRes.json().catch(() => ({}));
+      res.status(cloudRes.status).json(data);
+    } catch {
+      res.status(502).json({ error: 'Unable to reach Last.fm service.' });
+    }
   });
 
   // Fetch authenticated user's real YouTube / YouTube Music playlists + tracks

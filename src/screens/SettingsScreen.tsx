@@ -22,6 +22,7 @@ import { DiscordLogo, SpotifyLogo, YouTubeMusicLogo } from '../components/BrandI
 import { CROSSFADE_DURATION_OPTIONS, DEFAULT_EQ_PRESETS } from '../data/catalog';
 import { describeAuthBackend } from '../platform/secureAuthStore';
 import { isNativeApp } from '../platform/native';
+import { runOAuthPopup } from '../utils/oauthPopup';
 import { sanitizeAlbumName } from '../utils/albumSanitizer';
 import type {
   AudioQualityTier,
@@ -85,6 +86,7 @@ export const SettingsScreen: React.FC = () => {
     setSidebarCollapsed,
     setSetupWizardOpen,
     connectedAccounts,
+    refreshConnectedAccounts,
     disconnectAccount,
     syncPlaylistsFromProvider,
     discordStatus,
@@ -121,6 +123,37 @@ export const SettingsScreen: React.FC = () => {
   } = useSocial();
 
   const spotifyBlocked = Boolean(integrationsStatus.spotifyBlocked);
+  const [connectingLastfm, setConnectingLastfm] = React.useState(false);
+  const [lastfmError, setLastfmError] = React.useState<string | null>(null);
+
+  const handleConnectLastfm = async () => {
+    setLastfmError(null);
+    setConnectingLastfm(true);
+    try {
+      const urlPath = isNativeApp() ? '/api/auth/lastfm/url?native=1' : '/api/auth/lastfm/url';
+      const res = await fetch(urlPath, { credentials: 'include' });
+      const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        setLastfmError(data.error || 'Last.fm sign-in is not configured yet on the server.');
+        setConnectingLastfm(false);
+        return;
+      }
+      const result = await runOAuthPopup('lastfm', data.url);
+      setConnectingLastfm(false);
+      if (result.type === 'error') {
+        setLastfmError(result.error || 'Last.fm sign-in failed.');
+        return;
+      }
+      const accounts = await refreshConnectedAccounts();
+      if (result.type === 'success' || Boolean(accounts?.lastfm?.connected)) {
+        window.dispatchEvent(new CustomEvent('cyanide:linked-account-changed', { detail: { provider: 'lastfm', action: 'connected' } }));
+        showToast(`Connected Last.fm as ${accounts?.lastfm?.displayName || 'Last.fm user'}`);
+      }
+    } catch {
+      setLastfmError('Unable to reach Last.fm sign-in server.');
+      setConnectingLastfm(false);
+    }
+  };
   const [licensesOpen, setLicensesOpen] = React.useState(false);
   const [expandedProvider, setExpandedProvider] = React.useState<LosslessProviderId | null>(null);
   const [providerForm, setProviderForm] = React.useState<{
@@ -296,6 +329,66 @@ export const SettingsScreen: React.FC = () => {
             Import playlists
             <ChevronRight className="w-4 h-4 text-white/40" />
           </button>
+        </Group>
+
+        <Group
+          title="Last.fm (.fmbot)"
+          index={2}
+          footer="Last.fm login is required for .fmbot scrobbling and Now Playing. Connected Last.fm accounts sync with your Discord sign-in across devices."
+        >
+          <div className="px-5 py-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-xl bg-red-500/15 border border-red-400/25 flex items-center justify-center shrink-0">
+                  <span className="text-[11px] font-extrabold tracking-tight text-red-400">as</span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-white">Last.fm account</p>
+                  <p className="text-xs text-white/50 truncate">
+                    {connectedAccounts.lastfm?.connected
+                      ? `Signed in as ${connectedAccounts.lastfm.displayName || 'Last.fm user'}`
+                      : 'Sign in with Last.fm required to use .fmbot'}
+                  </p>
+                </div>
+              </div>
+              {connectedAccounts.lastfm?.connected ? (
+                <button
+                  type="button"
+                  onClick={() => void disconnectAccount('lastfm')}
+                  className="btn-ghost h-8 px-3.5 text-xs font-semibold text-red-200 border-red-400/20 hover:bg-red-500/15 flex items-center gap-1.5 shrink-0"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectLastfm()}
+                  disabled={connectingLastfm}
+                  className="btn-ghost h-8 px-3.5 text-xs font-semibold shrink-0 disabled:opacity-50"
+                >
+                  {connectingLastfm ? 'Connecting...' : 'Connect Last.fm'}
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] px-3.5 py-2.5 text-[11px] text-white/60 leading-relaxed">
+              Note: The Last.fm login prompt uses an API key reused from an old project, so it shows a different app name when you authorize. It is still Cyanide.
+            </div>
+
+            {lastfmError && (
+              <p className="text-xs text-amber-300">{lastfmError}</p>
+            )}
+          </div>
+
+          {connectedAccounts.lastfm?.connected && (
+            <ToggleRow
+              title="Automatic .fmbot scrobbling & Now Playing"
+              description="Send Now Playing updates and scrobble tracks automatically to Last.fm / .fmbot. Turn off anytime without signing out."
+              checked={appearance.lastfmScrobbleEnabled !== false}
+              onChange={() => updateAppearance({ lastfmScrobbleEnabled: appearance.lastfmScrobbleEnabled === false })}
+            />
+          )}
         </Group>
 
         <Group

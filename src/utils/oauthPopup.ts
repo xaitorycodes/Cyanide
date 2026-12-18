@@ -1,7 +1,7 @@
 import type { OAuthWindowResult } from '../types/music';
 import { isNativeApp, openNativeProviderOAuth } from '../platform/native';
 
-type Provider = 'google' | 'spotify';
+type Provider = 'google' | 'spotify' | 'lastfm';
 
 const CHANNEL_NAME = 'cyanide-oauth';
 

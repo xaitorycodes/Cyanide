@@ -26,6 +26,14 @@ import {
   shouldRestoreLinkedAccount,
   shouldUploadLinkedAccount,
 } from '../src/utils/cloudSync';
+import {
+  md5Hex,
+  sanitizeLastFmAlbum,
+  sanitizeLastFmArtist,
+  sanitizeLastFmTrack,
+  shouldAutoScrobbleLastFm,
+  signLastFmParams,
+} from '../server/lastfm';
 
 const require = createRequire(import.meta.url);
 const { DiscordIpcManager } = require('../electron/discordIpc.cjs');
@@ -962,6 +970,34 @@ function runCloudSyncTests() {
   console.log('PASS: Cloud sync playlist merging, compaction & linked-account reconciliation tests');
 }
 
+function runLastFmTests() {
+  // RFC 1321 MD5 test vectors (also cross-verifies UTF-8 handling & pure JS bit ops)
+  assert.equal(md5Hex(''), 'd41d8cd98f00b204e9800998ecf8427e');
+  assert.equal(md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
+  assert.equal(md5Hex('message digest'), 'f96b697d7cb7938d525a2f31aaf161d0');
+
+  // Last.fm alphabetical signature construction: sorted k+v pairs + secret
+  const sig = signLastFmParams({ token: 'TOK1', method: 'auth.getSession', api_key: 'KEY1' }, 'SEC9');
+  assert.equal(sig, md5Hex('api_keyKEY1methodauth.getSessiontokenTOK1SEC9'));
+
+  // Artist / track / album sanitization for clean .fmbot matching
+  assert.equal(sanitizeLastFmArtist('Drake - Topic'), 'Drake');
+  assert.equal(sanitizeLastFmArtist('PlayboiCartiVEVO'), 'PlayboiCarti');
+  assert.equal(sanitizeLastFmTrack('goodgrief! (Official Audio)'), 'goodgrief!');
+  assert.equal(sanitizeLastFmTrack('Skyline [Official Music Video]'), 'Skyline');
+  assert.equal(sanitizeLastFmAlbum('Liked Music'), '');
+  assert.equal(sanitizeLastFmAlbum('Scorpion'), 'Scorpion');
+
+  // Official Last.fm auto-scrobble threshold checks
+  assert.equal(shouldAutoScrobbleLastFm({ elapsedSec: 20, durationSec: 25, alreadyScrobbled: false }), false);
+  assert.equal(shouldAutoScrobbleLastFm({ elapsedSec: 40, durationSec: 160, alreadyScrobbled: false }), false);
+  assert.equal(shouldAutoScrobbleLastFm({ elapsedSec: 80, durationSec: 160, alreadyScrobbled: false }), true);
+  assert.equal(shouldAutoScrobbleLastFm({ elapsedSec: 240, durationSec: 600, alreadyScrobbled: false }), true);
+  assert.equal(shouldAutoScrobbleLastFm({ elapsedSec: 90, durationSec: 160, alreadyScrobbled: true }), false);
+
+  console.log('PASS: Last.fm MD5 signing, metadata sanitization & scrobble threshold tests');
+}
+
 runQueueAndCompletionTests();
 runCrossDevicePresenceTests();
 runConnectDevicesTests();
@@ -969,4 +1005,5 @@ runTrackMatcherTests();
 runLowDataModeTests();
 runPlaylistSyncTests();
 runCloudSyncTests();
+runLastFmTests();
 await runDiscordIpcPipeTests();
