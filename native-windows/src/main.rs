@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod playlist;
 mod shell;
+mod state;
+mod web;
 use eframe::egui::{self, Color32};
 use std::{
     path::PathBuf,
@@ -20,6 +22,8 @@ use windows::{
 const CYAN: Color32 = Color32::from_rgb(56, 232, 255);
 const PANEL: Color32 = Color32::from_rgb(12, 14, 20);
 struct App {
+    host: web::Host,
+    save_on_close: bool,
     player: MediaPlayer,
     queue: MediaPlaybackList,
     tracks: Vec<PathBuf>,
@@ -49,6 +53,8 @@ impl App {
         let queue = MediaPlaybackList::new()?;
         player.SetSource(&queue)?;
         Ok(Self {
+            host: Default::default(),
+            save_on_close: false,
             player,
             queue,
             tracks: vec![],
@@ -72,6 +78,9 @@ impl App {
         Ok(())
     }
     fn add(&mut self, path: PathBuf) -> Result<()> {
+        self.enqueue(path, true)
+    }
+    fn enqueue(&mut self, path: PathBuf, autoplay: bool) -> Result<()> {
         if !audio(&path) {
             self.error = "Choose a supported audio file".into();
             return Ok(());
@@ -83,7 +92,7 @@ impl App {
         let item = MediaPlaybackItem::Create(&MediaSource::CreateFromUri(&uri)?)?;
         self.queue.Items()?.Append(&item)?;
         self.tracks.push(path);
-        if self.tracks.len() == 1 {
+        if autoplay && self.tracks.len() == 1 {
             self.play(0)?;
         }
         Ok(())
@@ -162,12 +171,28 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let size = ctx.screen_rect().size() * ctx.zoom_factor();
+        let fit = (size.x / 880.).min(size.y / 620.).clamp(0.55, 1.);
+        if (ctx.zoom_factor() - fit).abs() > 0.005 {
+            ctx.set_zoom_factor(fit);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::B)) {
+            self.shell.collapsed = !self.shell.collapsed;
+        }
         if let Err(e) = self.show(ctx) {
             self.error = e.to_string();
             egui::Window::new("Playback error").show(ctx, |ui| {
                 ui.label(&self.error);
             });
+        }
+        self.host.sync(frame, ctx);
+    }
+    fn on_exit(&mut self) {
+        if self.save_on_close {
+            if let Err(e) = self.save_library() {
+                eprintln!("Cannot save library: {e}")
+            }
         }
     }
 }
@@ -177,6 +202,12 @@ fn main() -> eframe::Result {
         "Cyanide • Windows preview",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!(
+                        "../../public/cyanide-icon.png"
+                    ))
+                    .expect("bundled logo"),
+                )
                 .with_decorations(false)
                 .with_inner_size([1080., 700.])
                 .with_min_inner_size([880., 600.]),
@@ -188,7 +219,16 @@ fn main() -> eframe::Result {
             style.visuals.selection.bg_fill = Color32::from_rgb(30, 65, 84);
             style.spacing.item_spacing = egui::vec2(10., 12.);
             cc.egui_ctx.set_style(style);
-            Ok(Box::new(App::new()?))
+            let mut app = App::new()?;
+            match app.restore() {
+                Ok(()) => app.save_on_close = true,
+                Err(e) => {
+                    app.error = format!(
+                        "Could not restore library. Saving disabled to protect your data. {e}"
+                    )
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
 }

@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+body{background:#121722;color:white;font:14px "Segoe UI";margin:6px 16px}
+strong{color:#38e8ff}p{margin:5px 0;color:#bbc2d5}
+</style>
+<strong>WebView2</strong>
+<p id="status">Connecting to Cyanide…</p>
+<script>
+window.ipc.postMessage('cyanide-ready');
+document.querySelector('#status').textContent='Local page loaded. No external content requested.';
+</script>
+

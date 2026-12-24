@@ -20,11 +20,14 @@ const NAV: [(&str, &str); 9] = [
 #[derive(Default)]
 pub struct Shell {
     tab: usize,
-    collapsed: bool,
+    pub(super) collapsed: bool,
+    pub(super) black: bool,
+    web_open: bool,
+    aod: bool,
     icons: Option<egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
-    liked: std::collections::HashSet<usize>,
-    playlist: Vec<playlist::Entry>,
+    pub(super) liked: std::collections::HashSet<usize>,
+    pub(super) playlist: Vec<playlist::Entry>,
     matches: Vec<Option<usize>>,
     indexed: Option<usize>,
     glow: Option<egui::TextureHandle>,
@@ -221,6 +224,146 @@ impl App {
         let sidebar = if self.shell.collapsed { 68. } else { 238. };
         let footer = h - 82.;
         fill(ui, rect(0., 0., w, h), 0, DARK);
+        if !ctx.wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::ArrowRight)) {
+                let _ = self.queue.MoveNext();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::ArrowLeft)) {
+                let _ = self.queue.MovePrevious();
+            }
+        }
+        if self.shell.aod {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            fill(ui, ui.max_rect(), 0, Color32::BLACK);
+            let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let day = [
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ][time.wDayOfWeek as usize];
+            let month = [
+                "",
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ][time.wMonth as usize];
+            let mid = w / 2.;
+            let track = self.tracks.get(current);
+            let y = h / 2. - if track.is_some() { 205. } else { 90. };
+            text(
+                ui,
+                rect(mid - 230., y, 460., 152.),
+                &format!("{:02}:{:02}", time.wHour, time.wMinute),
+                128.,
+                true,
+                Color32::from_gray(232),
+                true,
+            );
+            text(
+                ui,
+                rect(mid - 200., y + 155., 400., 28.),
+                &format!("{day}, {month} {}", time.wDay),
+                16.,
+                true,
+                DIM,
+                true,
+            );
+            if let Some(track) = track {
+                let top = y + 216.;
+                fill(ui, rect(mid - 224., top, 448., 206.), 24, PANEL);
+                let art = rect(mid - 204., top + 20., 56., 56.);
+                fill(ui, art, 14, TILE);
+                draw(ui, art, "Music", 28., CYAN);
+                text(
+                    ui,
+                    rect(mid - 130., top + 20., 320., 56.),
+                    &track.file_stem().unwrap_or_default().to_string_lossy(),
+                    20.,
+                    true,
+                    WHITE,
+                    false,
+                );
+                if let Some(v) = slider(
+                    ui,
+                    rect(mid - 204., top + 82., 408., 18.),
+                    position as f32 / duration.max(1) as f32,
+                ) && duration > 0
+                {
+                    *seek = Some((v as f64 * duration as f64) as i64)
+                }
+                text(
+                    ui,
+                    rect(mid - 204., top + 100., 65., 20.),
+                    &clock(position),
+                    12.,
+                    false,
+                    DIM,
+                    false,
+                );
+                text(
+                    ui,
+                    rect(mid + 162., top + 100., 52., 20.),
+                    &clock(duration),
+                    12.,
+                    false,
+                    DIM,
+                    true,
+                );
+                for (i, key) in [
+                    "SkipBack",
+                    if playing { "Pause" } else { "Play" },
+                    "SkipForward",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let r = rect(mid - 96. + 68. * i as f32, top + 130., 56., 56.);
+                    if i == 1 {
+                        fill(ui, r, 28, WHITE)
+                    }
+                    draw(ui, r, key, 24., if i == 1 { DARK } else { WHITE });
+                    if hit(ui, r, key).clicked() {
+                        match i {
+                            0 => {
+                                let _ = self.queue.MovePrevious();
+                            }
+                            1 => *toggle = true,
+                            _ => {
+                                let _ = self.queue.MoveNext();
+                            }
+                        }
+                    }
+                }
+            }
+            text(
+                ui,
+                rect(0., h - 55., w, 24.),
+                "Space to play/pause · Ctrl+← / Ctrl+→ to skip · Esc to exit",
+                12.,
+                false,
+                DIM,
+                true,
+            );
+            if pill(ui, rect(w - 126., 36., 82., 36.), "×   Exit", false)
+                || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.shell.aod = false;
+            }
+            return;
+        }
         let drag = ui.allocate_rect(rect(0., 0., w, 56.), Sense::click_and_drag());
         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if drag.drag_started() {
@@ -258,7 +401,7 @@ impl App {
         if hit(ui, rect(50., 8., 125., 40.), "Cyanide Home").clicked() {
             self.shell.tab = 0;
         }
-        let width = (w - 430.).min(540.);
+        let width = (w - 460.).min(540.);
         let search = rect((w - width) / 2., 8., width, 40.);
         fill(ui, search, 20, TILE);
         draw(
@@ -277,6 +420,17 @@ impl App {
         );
         if field.changed() {
             self.shell.tab = 1;
+        }
+        let moon = rect(w - 216., 10., 36., 36.);
+        draw(ui, moon, "MoonStar", 19., DIM);
+        if hit(ui, moon, "Always-On Display").clicked() {
+            self.shell.aod = true;
+        }
+        let profile = rect(w - 174., 12., 32., 32.);
+        fill(ui, profile, 16, TILE);
+        draw(ui, profile, "UserRound", 18., WHITE);
+        if hit(ui, profile, "Profile").clicked() {
+            self.shell.tab = 6;
         }
         for (i, (key, cmd)) in [
             ("Minus", Cmd::Minimized(true)),
@@ -385,7 +539,11 @@ impl App {
             ui,
             rect(sidebar, 56., w - sidebar, footer - 56.),
             0,
-            Color32::from_rgb(10, 12, 18),
+            if self.shell.black {
+                Color32::BLACK
+            } else {
+                Color32::from_rgb(10, 12, 18)
+            },
         );
         let x = sidebar + 36.;
         let cw = w - x - 36.;
@@ -393,7 +551,7 @@ impl App {
             self.shell.matches = playlist::match_files(&self.shell.playlist, &self.tracks);
             self.shell.indexed = Some(self.tracks.len());
         }
-        if self.shell.tab == 0 {
+        if self.shell.tab == 0 && !self.shell.black {
             let glow = self.shell.glow.get_or_insert_with(|| {
                 let mut img = egui::ColorImage::new([96, 48], DARK);
                 for (i, c) in img.pixels.iter_mut().enumerate() {
@@ -417,6 +575,9 @@ impl App {
         }
         let content = rect(x, 80., cw, footer - 92.);
         let tab = self.shell.tab;
+        if tab != 8 {
+            self.shell.web_open = false;
+        }
         let mut next_tab = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             ui.set_clip_rect(content);
@@ -717,6 +878,172 @@ impl App {
                                 false,
                             );
                         }
+                    } else if tab == 8 {
+                        text(
+                            ui,
+                            rect(x, top, cw, 20.),
+                            "Appearance",
+                            13.,
+                            true,
+                            DIM,
+                            false,
+                        );
+                        top += 30.;
+                        for (label, note, val) in [
+                            ("Hide sidebar", "Ctrl+B", &mut self.shell.collapsed),
+                            (
+                                "Pure black",
+                                "Darker background for OLED screens.",
+                                &mut self.shell.black,
+                            ),
+                        ] {
+                            let row = rect(x, top, cw, 60.);
+                            fill(ui, row, 12, TILE);
+                            text(
+                                ui,
+                                rect(x + 16., top + 7., cw - 100., 23.),
+                                label,
+                                15.,
+                                true,
+                                WHITE,
+                                false,
+                            );
+                            text(
+                                ui,
+                                rect(x + 16., top + 30., cw - 100., 20.),
+                                note,
+                                13.,
+                                false,
+                                DIM,
+                                false,
+                            );
+                            let switch = rect(x + cw - 62., top + 18., 44., 24.);
+                            fill(
+                                ui,
+                                switch,
+                                12,
+                                if *val { CYAN } else { Color32::from_gray(63) },
+                            );
+                            ui.painter().circle_filled(
+                                pos2(
+                                    switch.left() + if *val { 32. } else { 12. },
+                                    switch.center().y,
+                                ),
+                                9.,
+                                WHITE,
+                            );
+                            if hit(ui, row, label).clicked() {
+                                *val = !*val
+                            }
+                            top += 64.;
+                        }
+                        top += 10.;
+                        let title = if self.host.ready() {
+                            "WebView2 connected"
+                        } else {
+                            "WebView2 diagnostic"
+                        };
+                        text(
+                            ui,
+                            rect(x, top, cw - 145., 38.),
+                            title,
+                            15.,
+                            true,
+                            WHITE,
+                            false,
+                        );
+                        if pill(
+                            ui,
+                            rect(x + cw - 130., top, 130., 36.),
+                            if self.shell.web_open {
+                                "Close panel"
+                            } else {
+                                "Open panel"
+                            },
+                            false,
+                        ) {
+                            self.shell.web_open = !self.shell.web_open
+                        }
+                        top += 46.;
+                        if self.shell.web_open {
+                            let area = rect(x, top, cw, 84.).intersect(content);
+                            if let Some(err) = &self.host.failure {
+                                text(ui, area, err, 13., false, DIM, false);
+                            }
+                            if area.height() >= 54. && self.error.is_empty() {
+                                self.host.area = Some(area);
+                            } else {
+                                text(
+                                    ui,
+                                    area,
+                                    "Scroll to show the full panel.",
+                                    14.,
+                                    false,
+                                    DIM,
+                                    false,
+                                );
+                            }
+                            top += 88.;
+                        }
+                    } else if tab == 3 {
+                        let speed = self
+                            .player
+                            .PlaybackSession()
+                            .and_then(|s| s.PlaybackRate())
+                            .unwrap_or(1.);
+                        fill(ui, rect(x, top, cw, 152.), 16, TILE);
+                        text(
+                            ui,
+                            rect(x + 20., top + 14., cw - 40., 28.),
+                            "Tempo",
+                            18.,
+                            true,
+                            WHITE,
+                            false,
+                        );
+                        text(
+                            ui,
+                            rect(x + cw - 92., top + 14., 80., 28.),
+                            &format!("{speed:.2}x"),
+                            16.,
+                            true,
+                            CYAN,
+                            true,
+                        );
+                        let mut next = slider(
+                            ui,
+                            rect(x + 20., top + 52., cw - 40., 24.),
+                            ((speed - 0.5) / 1.5) as f32,
+                        )
+                        .map(|v| (10. + v as f64 * 30.).round() / 20.);
+                        for (i, (name, rate)) in [
+                            ("0.85x", 0.85),
+                            ("1.00x", 1.),
+                            ("1.20x", 1.2),
+                            ("1.50x", 1.5),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            if pill(
+                                ui,
+                                rect(x + 20. + 94. * i as f32, top + 92., 84., 36.),
+                                name,
+                                (speed - rate).abs() < 0.001,
+                            ) {
+                                next = Some(*rate)
+                            }
+                        }
+                        if let Some(value) = next {
+                            if let Err(e) = self
+                                .player
+                                .PlaybackSession()
+                                .and_then(|s| s.SetPlaybackRate(value))
+                            {
+                                self.error = e.to_string()
+                            }
+                        }
+                        top += 170.;
                     } else if tab == 7 {
                         text(
                             ui,
