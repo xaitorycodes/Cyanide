@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
-use eframe::egui::{self, Color32, RichText};
+mod playlist;
+mod shell;
+use eframe::egui::{self, Color32};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -22,7 +24,7 @@ struct App {
     queue: MediaPlaybackList,
     tracks: Vec<PathBuf>,
     filter: String,
-    library: bool,
+    shell: shell::Shell,
     error: String,
     started: Option<Instant>,
     latency: Option<u128>,
@@ -51,7 +53,7 @@ impl App {
             queue,
             tracks: vec![],
             filter: String::new(),
-            library: false,
+            shell: Default::default(),
             error: String::new(),
             started: None,
             latency: None,
@@ -125,129 +127,21 @@ impl App {
         let mut volume = self.player.Volume()?;
         let mut seek = None;
         let duration = session.NaturalDuration()?.Duration;
-        let mut position = session.Position()?.Duration;
-        let frame = egui::Frame::new().fill(PANEL).inner_margin(20);
-        egui::TopBottomPanel::bottom("transport")
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(
-                            self.tracks
-                                .get(current)
-                                .and_then(|p| p.file_stem())
-                                .unwrap_or_default()
-                                .to_string_lossy(),
-                        )
-                        .strong(),
-                    )
-                    .on_hover_text("Current track");
-                    if ui.button("Previous").clicked() && current > 0 && current < self.tracks.len()
-                    {
-                        selected = Some(current - 1)
-                    }
-                    toggle |= ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(if playing { "Pause" } else { "Play" })
-                                    .color(Color32::BLACK),
-                            )
-                            .fill(CYAN),
-                        )
-                        .clicked();
-                    if ui.button("Next").clicked() && current + 1 < self.tracks.len() {
-                        selected = Some(current + 1)
-                    }
-                    ui.add(
-                        egui::Slider::new(&mut volume, 0.0..=1.0)
-                            .show_value(false)
-                            .text("Volume"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(clock(position));
-                    ui.spacing_mut().slider_width = (ui.available_width() - 65.).max(60.);
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut position, 0..=duration.max(1)).show_value(false),
-                        )
-                        .changed()
-                        && duration > 0
-                    {
-                        seek = Some(position)
-                    }
-                    ui.label(clock(duration));
-                });
-            });
-        egui::SidePanel::left("navigation")
-            .exact_width(192.)
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Cyanide").size(26.).strong().color(CYAN));
-                ui.add_space(28.);
-                for label in ["Home", "Search", "Library"] {
-                    if ui
-                        .selectable_label(
-                            self.library && label == "Library" || !self.library && label == "Home",
-                            label,
-                        )
-                        .clicked()
-                    {
-                        self.library = label != "Home";
-                        self.filter.clear();
-                        if label == "Search" {
-                            ui.memory_mut(|m| m.request_focus("filter".into()));
-                        }
-                    }
-                }
-                ui.add_space(28.);
-                ui.weak("PLAYBACK");
-                if let Some(ms) = self.latency {
-                    ui.label(format!("Playing after {ms} ms"));
-                }
-                if self.buffering {
-                    ui.label("Buffering…");
-                }
-                ui.label(format!("Buffer events   {}", self.stalls));
-            });
+        let position = session.Position()?.Duration;
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(6, 7, 10))
-                    .inner_margin(28),
-            )
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                ui.heading(if self.library { "Library" } else { "Home" });
-                ui.add_space(14.);
-                ui.label("Drop audio files here to add them to the queue.");
-                if !self.error.is_empty() {
-                    ui.colored_label(Color32::LIGHT_RED, &self.error);
-                }
-                if self.library {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.filter)
-                            .id("filter".into())
-                            .hint_text("Search local tracks"),
-                    );
-                }
-                ui.add_space(20.);
-                ui.strong("Up next");
-                ui.separator();
-                let query = self.filter.to_lowercase();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (i, path) in self.tracks.iter().enumerate() {
-                        let title = path.file_stem().unwrap_or_default().to_string_lossy();
-                        if !query.is_empty() && !title.to_lowercase().contains(&query) {
-                            continue;
-                        }
-                        if ui
-                            .selectable_label(current == i, format!("{:02}      {}", i + 1, title))
-                            .clicked()
-                        {
-                            selected = Some(i)
-                        }
-                    }
-                });
+                self.render(
+                    ui,
+                    current,
+                    playing,
+                    position,
+                    duration,
+                    &mut volume,
+                    &mut toggle,
+                    &mut seek,
+                    &mut selected,
+                );
             });
         if let Some(index) = selected {
             self.play(index)?
@@ -283,11 +177,13 @@ fn main() -> eframe::Result {
         "Cyanide • Windows preview",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_decorations(false)
                 .with_inner_size([1080., 700.])
-                .with_min_inner_size([740., 420.]),
+                .with_min_inner_size([880., 600.]),
             ..Default::default()
         },
         Box::new(|cc| {
+            shell::fonts(&cc.egui_ctx);
             let mut style = (*cc.egui_ctx.style()).clone();
             style.visuals.selection.bg_fill = Color32::from_rgb(30, 65, 84);
             style.spacing.item_spacing = egui::vec2(10., 12.);

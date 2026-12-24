@@ -5,6 +5,10 @@ edition = "2024"
 
 [dependencies]
 eframe = {version="0.31.1", default-features=false, features=["glow","default_fonts"]}
-windows = {version="0.62.2", features=["Media_Playback","Media_Core","Foundation_Collections","Win32_System_WinRT","Win32_UI_WindowsAndMessaging"]}
+windows = {version="0.62.2", features=["Media_Playback","Media_Core","Foundation_Collections","Win32_System_SystemInformation","Win32_System_WinRT","Win32_UI_WindowsAndMessaging"]}
 url = "2"
+
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.15"
+csv = "1"
 

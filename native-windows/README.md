@@ -11,3 +11,9 @@ Run `cargo test --locked -- --nocapture` with a Windows output device. The integ
 The preview samples the Playing state after a manual track selection and counts observed buffering transitions. Short interruptions can fall between samples. Compare release builds on the same machine, same output device and same tracks. Check cold start, repeat play, rapid switching, queue transitions, minimized playback and long sessions. Record memory, CPU, time to first output, and stalls separately.
 
 For the Electron branch, inspect the latest Performance measures named cyanide:start and cyanide:buffer in renderer DevTools. These cover player initialization or load to PLAYING and subsequent buffering to PLAYING. They exclude upstream search and resolution. Compare Audio Lab open, closed and minimized. Correlate freezes with network waits, renderer long tasks and audio device events before assigning a cause.
+
+## Windows shell and playlists
+
+Home, Search, Library, Liked Songs and Stats use a native egui layout. Other navigation destinations show preview notices. Mood and service chips are display-only. The logo is loaded from the original public assets. The icon atlas is rendered from the project's lucide-react package, with attribution in assets/LUCIDE-LICENSE. Fonts fall back to Segoe UI. The queue, likes and imported list are session-only.
+
+Use Library → Add local files to select audio, then Import playlists to choose a YouTube Music CSV. The importer reads Video ID or Title columns and optional Artist. Files are matched by filename stem against the ID or Artist - Title (Title alone without an artist). Duplicate matches are left unresolved. The list provides shortcuts to the local playback queue. Next and Previous follow that queue. Import never opens links or paths in the CSV. Streaming, account sync and online catalog search are unavailable.
