@@ -973,6 +973,10 @@ export const YouTubeAudioDeck: React.FC = () => {
     return () => controller.abort();
   }, [videoId, appearance.sponsorBlockEnabled]);
 
+  const requestedVideo = useRef(videoId);
+  useEffect(() => { requestedVideo.current = videoId; }, [videoId]);
+  const pendingStart = useRef<number | null>(null);
+  const bufferingSince = useRef<number | null>(null);
   const iframeLoadSeqRef = useRef(0);
   const iframeCompletedSeqRef = useRef(-1);
   const maxSeenPosRef = useRef(0);
@@ -984,6 +988,7 @@ export const YouTubeAudioDeck: React.FC = () => {
     if (!useIframe || !videoId || playerRef.current || !hostRef.current) return;
 
     let cancelled = false;
+    pendingStart.current = isPlayingRef.current ? performance.now() : null;
     void loadYouTubeIframeApi().then((YT) => {
       if (cancelled || !hostRef.current || playerRef.current) return;
       const mount = document.createElement('div');
@@ -1013,17 +1018,23 @@ export const YouTubeAudioDeck: React.FC = () => {
         events: {
           onReady: (evt) => {
             readyRef.current = true;
-            activeVideoIdRef.current = videoId;
+            const latest = requestedVideo.current;
+            activeVideoIdRef.current = useIframeRef.current ? latest : null;
             iframeLoadSeqRef.current += 1;
             maxSeenPosRef.current = 0;
             spuriousRetryCountRef.current = 0;
-            justLoadedVideoRef.current = videoId;
+            justLoadedVideoRef.current = activeVideoIdRef.current;
             lastLoadAtRef.current = Date.now();
             evt.target.setVolume(Math.round(volumeRef.current * 100));
             if (mutedRef.current) evt.target.mute();
             else evt.target.unMute();
             applyRateToPlayer(evt.target, playbackRateRef.current);
-            if (!useIframeRef.current || !isPlayingRef.current) {
+            if (useIframeRef.current && latest && latest !== videoId) {
+              if (isPlayingRef.current) evt.target.loadVideoById(latest, 0);
+              else evt.target.cueVideoById(latest, 0);
+              return;
+            }
+            if (!latest || !useIframeRef.current || !isPlayingRef.current) {
               evt.target.pauseVideo();
             } else {
               evt.target.playVideo();
@@ -1033,7 +1044,18 @@ export const YouTubeAudioDeck: React.FC = () => {
             const p = playerRef.current;
             const state = evt.data;
 
+            if (state === YT.PlayerState.BUFFERING && bufferingSince.current === null) {
+              bufferingSince.current = performance.now();
+            }
+            if (state === YT.PlayerState.PAUSED) bufferingSince.current = null;
             if (state === YT.PlayerState.PLAYING) {
+              const start = pendingStart.current ?? bufferingSince.current;
+              if (start !== null) {
+                const label = pendingStart.current === null ? 'cyanide:buffer' : 'cyanide:start';
+                performance.clearMeasures(label);
+                performance.measure(label, { start });
+              }
+              pendingStart.current = bufferingSince.current = null;
               justLoadedVideoRef.current = null;
               if (!isPlayingRef.current || !useIframeRef.current) {
                 try {
@@ -1149,6 +1171,8 @@ export const YouTubeAudioDeck: React.FC = () => {
     }
 
     if (activeVideoIdRef.current !== videoId) {
+      pendingStart.current = isPlaying ? performance.now() : null;
+      bufferingSince.current = null;
       activeVideoIdRef.current = videoId;
       iframeLoadSeqRef.current += 1;
       maxSeenPosRef.current = 0;

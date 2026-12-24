@@ -1,0 +1,13 @@
+# Cyanide Windows playback preview
+
+Run on Windows with the Media Feature Pack and an OpenGL driver. From this folder run `cargo run --locked --release`. Drop local audio files onto the window to start a queue. Use Space to toggle playback. Search filters the current queue by filename. Codec availability depends on Windows.
+
+This is an isolated Rust/egui prototype using Windows MediaPlayer and MediaPlaybackList. It does not sign into Discord, connect to the online catalog or access the Electron profile. The original app remains the reference for navigation, artwork, typography, animations, DSP, lyrics, playlists, sync, social features, settings and account behavior. Keep the original desktop build as the shipping target until parity is verified.
+
+## Performance checks
+
+Run `cargo test --locked -- --nocapture` with a Windows output device. The integration test queues two silent WAV items and checks that the position advances on both. The printed times are elapsed from adding the first file. They do not measure acoustic latency or the gap between tracks.
+
+The preview samples the Playing state after a manual track selection and counts observed buffering transitions. Short interruptions can fall between samples. Compare release builds on the same machine, same output device and same tracks. Check cold start, repeat play, rapid switching, queue transitions, minimized playback and long sessions. Record memory, CPU, time to first output, and stalls separately.
+
+For the Electron branch, inspect the latest Performance measures named cyanide:start and cyanide:buffer in renderer DevTools. These cover player initialization or load to PLAYING and subsequent buffering to PLAYING. They exclude upstream search and resolution. Compare Audio Lab open, closed and minimized. Correlate freezes with network waits, renderer long tasks and audio device events before assigning a cause.

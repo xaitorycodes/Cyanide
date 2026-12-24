@@ -330,11 +330,14 @@ async function createWindow() {
     void pushDspToYouTubeFrame(settings);
   });
 
-  fftPollTimer = setInterval(async () => {
+  let fftBusy = false;
+  const pollSpectrum = async () => {
+    if (fftBusy || !fftPollTimer) return;
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const ytFrame = findYouTubeEmbedFrame();
     if (!ytFrame) return;
     try {
+      fftBusy = true;
       const bins = await ytFrame.executeJavaScript(
         `(() => {
           const d = window.__cyanideDsp;
@@ -351,7 +354,32 @@ async function createWindow() {
     } catch {
       // ignore transient frame transitions
     }
-  }, 60);
+    finally {
+      fftBusy = false;
+    }
+  };
+
+  const owner = mainWindow;
+  let spectrumRequested = false;
+  const refreshSpectrum = () => {
+    const enabled = spectrumRequested && owner.isVisible() && !owner.isMinimized();
+    if (enabled && !fftPollTimer) fftPollTimer = setInterval(pollSpectrum, 60);
+    if (!enabled && fftPollTimer) {
+      clearInterval(fftPollTimer);
+      fftPollTimer = null;
+    }
+  };
+  owner.webContents.ipc.on('yuma:fft-watch', (_, active) => {
+    spectrumRequested = active === true;
+    refreshSpectrum();
+  });
+  owner.webContents.on('did-start-navigation', (_, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) {
+      spectrumRequested = false;
+      refreshSpectrum();
+    }
+  });
+  for (const event of ['show', 'hide', 'minimize', 'restore']) owner.on(event, refreshSpectrum);
 
   const devUrl = process.env.YUMA_DEV_URL || 'http://127.0.0.1:3000';
   if (process.env.NODE_ENV === 'development') {

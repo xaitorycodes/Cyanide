@@ -48,7 +48,11 @@ contextBridge.exposeInMainWorld('yumaDesktop', {
   onDesktopFft: (callback) => {
     const handler = (_event, bins) => callback(bins);
     ipcRenderer.on('yuma:fft-data', handler);
-    return () => ipcRenderer.removeListener('yuma:fft-data', handler);
+    ipcRenderer.send('yuma:fft-watch', true);
+    return () => {
+      ipcRenderer.removeListener('yuma:fft-data', handler);
+      if (!ipcRenderer.listenerCount('yuma:fft-data')) ipcRenderer.send('yuma:fft-watch', false);
+    };
   },
   pickMusicFolders: () => ipcRenderer.invoke('yuma:pick-music-folders'),
   pickMusicFiles: () => ipcRenderer.invoke('yuma:pick-music-files'),
